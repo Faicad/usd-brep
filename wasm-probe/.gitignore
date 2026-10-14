@@ -1,0 +1,9 @@
+# Build intermediates and outputs (regenerable via compile-all.ps1 / link-rsp.ps1)
+obj/
+out/
+node_modules/
+link-log.txt
+link.rsp
+exports.json
+exports-api.json
+preview-qr*.png

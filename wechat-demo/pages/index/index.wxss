@@ -1,0 +1,21 @@
+.page {
+  padding: 40rpx;
+}
+.title {
+  font-size: 36rpx;
+  font-weight: bold;
+  margin-bottom: 24rpx;
+}
+.console {
+  background: #111;
+  color: #0f0;
+  font-size: 24rpx;
+  padding: 24rpx;
+  border-radius: 8rpx;
+  min-height: 400rpx;
+  margin-bottom: 32rpx;
+}
+.line {
+  word-break: break-all;
+  margin-bottom: 8rpx;
+}
