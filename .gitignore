@@ -1,0 +1,5 @@
+# Agent tool local state
+.atomcode/
+
+# Binary test fixtures (regenerated / not hand-edited)
+test-data/

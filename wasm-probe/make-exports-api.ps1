@@ -15,7 +15,9 @@ foreach ($o in $apiObjects) {
         if ($_ -match "^([0-9a-fA-F]+)\s+T\s+(\S+)$") {
             $sym = $Matches[2]
             # skip internal-linkage (_ZL* / ZL*) symbols — --export can't reference them
-            if ($sym -match "SmApi" -and $sym -notmatch "^_?ZL") { [void]$names.Add($sym) }
+            # skip compiler-generated static initializers (_GLOBAL__sub_I_<file>.cpp):
+            # they merely mention a file name that happens to contain "SmApi".
+            if ($sym -match "SmApi" -and $sym -notmatch "^_?ZL" -and $sym -notmatch "^_?GLOBAL__sub_I") { [void]$names.Add($sym) }
         }
     }
 }
@@ -28,5 +30,12 @@ $exports = @($names) | ForEach-Object { "_" + $_ }
 # in the WeChat loader when a caught exception crosses a call boundary).
 $exports += "_setThrew", "_malloc", "_free"
 $json = "[" + (($exports | ForEach-Object { '"' + $_ + '"' }) -join ",") + "]"
-$json | Set-Content "C:\git\new\usd-brep\wasm-probe\exports-api.json" -Encoding UTF8
-Write-Host "exports-api.json written"
+# IMPORTANT: write UTF-8 WITHOUT a BOM. Set-Content -Encoding UTF8 on Windows
+# PowerShell 5.1 prepends EF BB BF, and emcc's @file EXPORTED_FUNCTIONS parser
+# turns that BOM into part of the first symbol name, which breaks the link with
+# `undefined exported symbol: "\ufeff[\"__Z..."`.
+[System.IO.File]::WriteAllText(
+    "C:\git\new\usd-brep\wasm-probe\exports-api.json",
+    $json,
+    (New-Object System.Text.UTF8Encoding($false)))
+Write-Host "exports-api.json written (UTF-8, no BOM)"
