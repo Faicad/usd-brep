@@ -73,8 +73,10 @@ void bind_sweeps(BoundModule& m)
        "Args:\n"
        "    curves: Profile curves. For a manifold solid the curves must form\n"
        "        a closed planar loop; open curves produce a sheet body.\n"
-       "    direction: Sweep direction as ``(dx, dy, dz)``. Magnitude is\n"
-       "        ignored - the actual sweep length is ``distance``.\n"
+       "    direction: Sweep direction as ``(dx, dy, dz)``; must be non-zero.\n"
+       "        Magnitude is ignored - the actual sweep length is ``distance``.\n"
+       "        It need not be perpendicular to the profile plane: an oblique\n"
+       "        direction gives a sheared prism.\n"
        "    distance: Sweep length, in modeling units. Must be non-zero.\n"
        "    cap_ends: If ``True`` (default), close both ends with planar cap\n"
        "        faces (manifold solid). ``False`` produces an open shell.\n"
@@ -82,6 +84,9 @@ void bind_sweeps(BoundModule& m)
        "\n"
        "Returns:\n"
        "    Brep: extruded body.\n"
+       "\n"
+       "Notes:\n"
+       "    The result Brep uses the default tolerance, which cannot be set.\n"
        "\n"
        "See Also:\n"
        "    rotational_sweep: Revolve a profile about an axis.\n"
@@ -302,7 +307,8 @@ void bind_sweeps(BoundModule& m)
        "    A manifold boundary with no material region is rejected.\n"
        "    Tangent-discontinuous path joins use sharp, mitered transitions;\n"
        "    rounded corners are not inserted. Author the rounded motion as\n"
-       "    tangent-connected arc or spline path curves when needed.\n"
+       "    tangent-connected arc or spline path curves when needed. A solid\n"
+       "    whose sharp corner next to an arc does not join raises an error.\n"
        "\n"
        "See Also:\n"
        "    pipe_sweep: Specialized circular cross-section along a path.\n"
@@ -330,8 +336,8 @@ void bind_sweeps(BoundModule& m)
        "\n"
        "Args:\n"
        "    curves: Profile curves (closed loop for a manifold result).\n"
-       "    direction: Sweep direction as ``(dx, dy, dz)``. Magnitude is\n"
-       "        ignored.\n"
+       "    direction: Sweep direction as ``(dx, dy, dz)``; must be non-zero.\n"
+       "        Magnitude is ignored.\n"
        "    distance: Length of each individual sweep step. Must be non-zero.\n"
        "    repetitions: Number of end-to-end sweeps. Must be at least 1.\n"
        "        Keyword-only.\n"
@@ -393,11 +399,13 @@ void bind_sweeps(BoundModule& m)
                             SmBSplineCurve* pathCurve,
                             SmBSplineCurve* scaleRef,
                             SmBSplineCurve* scaleCurve,
-                            bool capEnds) {
+                            bool capEnds, bool keepProfilePosition) {
         SmTArray<SmCurve*> prof;
         for (auto* c : profileCurves) prof.Add(c);
         SmSweepOptions options;
         options.bCapEndsArg = capEnds ? TRUE : FALSE;
+        if (keepProfilePosition)
+            options.SetProfilePlacement(SmSweepProfilePlacement::KeepPosition);
         SmBrep* r = nullptr;
         CHECK_STATUS(SmApiCreateCurveSweep(prof, pathCurve, scaleRef, scaleCurve,
                      &options, r, nullptr, nullptr, nullptr));
@@ -407,6 +415,7 @@ void bind_sweeps(BoundModule& m)
        py::arg("scale_reference") = nullptr, py::arg("scale_curve") = nullptr,
        py::kw_only(),
        py::arg("cap_ends") = true,
+       py::arg("keep_profile_position") = false,
        "Pure: returns new Brep; inputs unchanged.\n"
        "\n"
        "Sweep a profile along a path curve, with optional variable scaling.\n"
@@ -424,6 +433,10 @@ void bind_sweeps(BoundModule& m)
        "    cap_ends: If True (default), cap both ends so a closed profile\n"
        "        produces a manifold solid. If False, return the open swept\n"
        "        shell. Capping requires a closed profile.\n"
+       "    keep_profile_position: If True, sweep the profile from where it\n"
+       "        is, keeping its offset from the path start. If False\n"
+       "        (default), the profile's first point is moved to the path\n"
+       "        start.\n"
        "\n"
        "Returns:\n"
        "    Brep: swept body, with cross-sections scaled per the optional\n"
@@ -438,11 +451,13 @@ void bind_sweeps(BoundModule& m)
 
     m.def("curve_sweep_from_faces", [](std::vector<SmFace*>& faces, SmBSplineCurve* path,
                                        SmBSplineCurve* scale_ref, SmBSplineCurve* scale_curve,
-                                       bool capEnds) {
+                                       bool capEnds, bool keepProfilePosition) {
         SmTArray<SmFace*> arr;
         for (auto* f : faces) arr.Add(f);
         SmSweepOptions options;
         options.bCapEndsArg = capEnds ? TRUE : FALSE;
+        if (keepProfilePosition)
+            options.SetProfilePlacement(SmSweepProfilePlacement::KeepPosition);
         SmBrep* r = nullptr;
         CHECK_STATUS(SmApiCreateCurveSweepFromFaces(arr, path, scale_ref, scale_curve, &options, r,
                                                     nullptr, nullptr, nullptr));
@@ -452,6 +467,7 @@ void bind_sweeps(BoundModule& m)
        py::arg("scale_reference") = nullptr, py::arg("scale_curve") = nullptr,
        py::kw_only(),
        py::arg("cap_ends") = true,
+       py::arg("keep_profile_position") = false,
        "Pure: returns new Brep; inputs unchanged.\n"
        "\n"
        "Sweep face edge loops along a path curve, with optional scaling.\n"
@@ -466,6 +482,7 @@ void bind_sweeps(BoundModule& m)
        "    cap_ends: If True (default), cap both ends so a closed profile\n"
        "        produces a manifold solid. If False, return the open swept\n"
        "        shell.\n"
+       "    keep_profile_position: As for ``curve_sweep``.\n"
        "\n"
        "Returns:\n"
        "    Brep: swept body.\n"
@@ -478,11 +495,13 @@ void bind_sweeps(BoundModule& m)
 
     m.def("curve_sweep_from_edges", [](std::vector<SmEdge*>& edges, SmBSplineCurve* path,
                                        SmBSplineCurve* scale_ref, SmBSplineCurve* scale_curve,
-                                       bool capEnds) {
+                                       bool capEnds, bool keepProfilePosition) {
         SmTArray<SmEdge*> arr;
         for (auto* e : edges) arr.Add(e);
         SmSweepOptions options;
         options.bCapEndsArg = capEnds ? TRUE : FALSE;
+        if (keepProfilePosition)
+            options.SetProfilePlacement(SmSweepProfilePlacement::KeepPosition);
         SmBrep* r = nullptr;
         CHECK_STATUS(SmApiCreateCurveSweepFromEdges(arr, path, scale_ref, scale_curve, &options, r,
                                                     nullptr, nullptr, nullptr));
@@ -492,6 +511,7 @@ void bind_sweeps(BoundModule& m)
        py::arg("scale_reference") = nullptr, py::arg("scale_curve") = nullptr,
        py::kw_only(),
        py::arg("cap_ends") = true,
+       py::arg("keep_profile_position") = false,
        "Pure: returns new Brep; inputs unchanged.\n"
        "\n"
        "Sweep edges along a path curve, with optional scaling.\n"
@@ -506,6 +526,7 @@ void bind_sweeps(BoundModule& m)
        "    cap_ends: If True (default), cap both ends so a closed profile\n"
        "        produces a manifold solid. If False, return the open swept\n"
        "        shell.\n"
+       "    keep_profile_position: As for ``curve_sweep``.\n"
        "\n"
        "Returns:\n"
        "    Brep: swept body.\n"

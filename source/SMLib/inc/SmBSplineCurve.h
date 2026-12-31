@@ -70,6 +70,8 @@ protected:
                                                                 //        SM_CF_HYPERBOLIC_ARC,
                                                                 //        SM_CF_HELICAL_ARC,
                                                                 //        SM_CF_UNSPECIFIED     - [default]
+
+  static SmBoolean IsValidReparameterizationTarget(const SmExtent1d & crTarget);
   
 public:
   // Constructors - note: Std Constructor is implemented 3 times for ptr type compatability
@@ -92,7 +94,8 @@ public:
   // Std Constructor, copies gw_CURVE NURB object
   SmBSplineCurve(ULONG lDim, const gw_CURVE* cpGwNurb) ;
   
-  // Copy Constructor
+  // Copy Constructor, also used by Copy(). Not always exact: the copy may be healed so that
+  // it is safer for downstream kernel use.
   SmBSplineCurve(const SmBSplineCurve & crSourceCurve) ;
   
   // destructor
@@ -229,7 +232,7 @@ public:
   
   static SmStatus CreateCanonical(const SmContext           & crContext,            ///< [in] : context for new object construction                            <br>
                                   ULONG                       lDimension,           ///< [in] : valid dimension - 2 or 3                                       <br>
-                                  ULONG                       lDegree,              ///< [in] : valid degree - 1 through 32                                    <br>
+                                  ULONG                       lDegree,              ///< [in] : valid degree - 1 through 17                                    <br>
                                   const SmTArray<SmPoint3d> & crControlPointsList,  ///< [in] : Euclidian form of the control points.                          <br>
                                   SmBSplineCurveForm          eBSplineCurveForm,    ///< [in] : oneof  SM_CF_POLYLINE_FORM,  SM_CF_PARABOLIC_ARC,              <br>
                                                                                     ///<      :    SM_CF_CIRCULAR_ARC,   SM_CF_HYPERBOLIC_ARC,                 <br>
@@ -460,9 +463,11 @@ public:
                                                                             ///<      : FALSE = called to construct geometry when in debug mode, don't output move warnings     <br>
 
   // Change NURB parameterization of curve to given extent range - no Analytic-STEP range change
+  // Finite endpoints matching within scaled zero are a successful no-op; the stored knots are not changed.
+  // For a rescale, returns SM_ERR_INVALID_INPUT without editing knots if the source span, target span, or scale would overflow.
   virtual SmStatus EditParameterization(const SmExtent1d & crNewParameterization, ///< [in] : new parameter range for curve                    <br>
-                                        SmBoolean          bNotify = TRUE) ;      ///< [in] : TRUE  = make notify calls (previous behavior)    <br>
-                                                                                  ///<        FALSE = Skip notify call                         <br>
+                                        SmBoolean          bNotify = TRUE) ;      ///< [in] : TRUE = send PRE_EDIT and POST_EDIT on a change;   <br>
+                                                                                  ///<        FALSE = send PRE_EDIT only                        <br>
   
   SmStatus EquallySpacedPoints(const double          t0,           ///< [in] : begin interval parameter                           <br>
                                const double          t1,           ///< [in] : end   interval parameter                           <br>
@@ -769,6 +774,8 @@ public:
   SmStatus Scale(double dScaleFactor) ;           
   SmStatus Scale(SmVector3d& rScaleVec, SmPoint3d& rScaleCenter) ;
   
+  // Heals knots that the scaling brings within tolerance of each other; spans shorter than that are merged,
+  // which can change the shape of the curve.
   SmStatus ScaleKnotVector(double dIntervalMin,    ///< [out]:                                    <br>
                            double dIntervalMax) ;  ///< [out]: scale knots to fit given interval  <br>
   

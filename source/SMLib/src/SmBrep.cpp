@@ -669,8 +669,9 @@ SmBrep::SmBrep
   SM_NEWTOL_LINE m_sThisZoneTol3d           = crBrepToCopy.m_sThisZoneTol3d           ;
 // #endif // SM_USE_NEWTOL
 
-  // do the actual copying
-  SE(MergeBrep(crBrepToCopy, pOptCopyBrepMap, pOptReverseMap, bAddAnalytics));
+  // do the actual copying; a failure leaves the copy incomplete (see GetCopyStatus())
+  m_sCopyStatus = MergeBrep(crBrepToCopy, pOptCopyBrepMap, pOptReverseMap, bAddAnalytics);
+  SE(m_sCopyStatus);
 
   // Now we are done - clear cleanup objects
   sClean1.Clear(); sClean2.Clear();
@@ -1643,6 +1644,7 @@ SmStatus SmBrep::ComputePreciseProperties
                                              //      [6] Iyz, Izx, Ixy - Mass products of inertia:           integral of (yz, zx, xy) dm
                                              //      [7] Ixx, Iyy, Izz - Mass moments of inertia about axes: integral of (y^2+z^2, x^2+z^2, x^2+y^2) dm
                                              //      ([4..7] are density-weighted (dm) here; the Face / Region layers return geometric dV integrals)
+  ,ULONG lPropertyFlags                      // in : SmPrecisePropertyFlags for the face integrals
 ) const                                         
 {
     rdArea = 0.0;
@@ -1731,7 +1733,7 @@ SmStatus SmBrep::ComputePreciseProperties
             if (bVolumeSeparating) {
                 SER(pFU->GetFace()->ComputePreciseProperties(pFU->GetOrientation(),
                     dRelativeAccuracy,crOriginOfComputation,dEstimatedArea,0.0,
-                    dDeltaArea,dDeltaVolume,sDeltaMoments));
+                    dDeltaArea,dDeltaVolume,sDeltaMoments,lPropertyFlags));
 
                 // Now figure out how to use this faceuses data in the total computation
                 rdVolume += dDeltaVolume;
@@ -1752,7 +1754,7 @@ SmStatus SmBrep::ComputePreciseProperties
 
                 SER( pFace->ComputePreciseProperties(pFU->GetOrientation(),
                     dRelativeAccuracy,crOriginOfComputation,dEstimatedArea,dFaceThickness,
-                    dDeltaArea,dDeltaVolume,sDeltaMoments));
+                    dDeltaArea,dDeltaVolume,sDeltaMoments,lPropertyFlags));
                 rdVolume += dDeltaVolume;
                 rdArea += dDeltaArea;
                 rdMass += dDeltaVolume * sMassVector.x; // mass = volume times density
@@ -4047,7 +4049,7 @@ SmStatus SmBrep::ExtendSurfaces
              || pSurface->GetType() != SmOffsetSurface_TYPE)
             continue;
 
-        SmSurface *pNewS = new(*GetContext())SmSurface;
+        SmSurface *pNewS = NULL;
         SmStatus Status;
 
         if (dExtendDistance < SM_EFF_ZERO)
@@ -4945,8 +4947,6 @@ SmStatus SmBrep::CreateParallelProjectionCurves
   SmObjsDelete<SmCurve*> sClean1(pOpt3DProjectedCurves);
   SmObjsDelete<SmCurve*> sClean2(pOptUVProjectedCurves);
 
-  SmTArray<SmCurve*> sTrimUVCurves;
-  SmTArray<SmCurve*> sTrim3DCurves;
   SmTArray<SmFace*> sFaces;
   ULONG ii, jj;
 
@@ -4968,6 +4968,10 @@ SmStatus SmBrep::CreateParallelProjectionCurves
       SmTArray<SmCurve*> sUVCurves;
       SmObjsDelete<SmCurve*> sClean3D(&s3DCurves);
       SmObjsDelete<SmCurve*> sCleanUV(&sUVCurves);
+      SmTArray<SmCurve*> sTrimUVCurves;
+      SmTArray<SmCurve*> sTrim3DCurves;
+      SmObjsDelete<SmCurve*> sCleanTrim3D(&sTrim3DCurves); // deletes the curves not handed out below
+      SmObjsDelete<SmCurve*> sCleanTrimUV(&sTrimUVCurves);
       SER(pSurface->CreateParallelProjectionCurves(crContext,
                                                    sUVDomain,
                                                    crCurveToProject,
@@ -7340,6 +7344,7 @@ SmStatus SmBrep::DeleteFace
     {
       // If there are no vertices and no edges then the entire shell goes away.
       ULONG lVertexCount = sVertices.GetSize();
+      ULONG lVerticesNeedingNewShell = 0;
       SmTopologyTraverser sTopoTraverser;
       SmNewMarkAndLock sMarkLock(GetContext(), SM_MT_ALLMARKS) ; // increments newly locked mark
       if(    pAnyEdgeuse == NULL
@@ -7351,6 +7356,26 @@ SmStatus SmBrep::DeleteFace
         }
       else // the shell still connects to edgeuses or vertexuses
         {
+          // Vertex-only loops supply no boundary edgeuse. An attached wire
+          // can nevertheless survive after the shell loses its last faceuse.
+          if(pShell->m_lListSize == 0 && pAnyEdgeuse == NULL)
+            {
+              for(ii=0; ii<sVertices.GetSize() && pAnyEdgeuse == NULL; ++ii)
+                {
+                  sVertices[ii]->GetVertexuses(sVertexuses);
+                  for(jj=0; jj<sVertexuses.GetSize(); ++jj)
+                    {
+                      if(!sVertexuses[jj]->IsEdgeVertexuse()) { continue; }
+                      SmEdgeuse *pEdgeuse = sVertexuses[jj]->GetEdgeuse();
+                      if(pEdgeuse->IsShellEdgeuse() && pEdgeuse->GetShell() == pShell)
+                        {
+                          pAnyEdgeuse = pEdgeuse;
+                          break;
+                        }
+                    }
+                }
+            }
+
           // See if shell is now a wire shell - if it is point it to an edgeuse
           if (pShell->m_lListSize == 0 && pAnyEdgeuse != NULL)
             {
@@ -7406,10 +7431,13 @@ SmStatus SmBrep::DeleteFace
                   lVertexCount --;
                 }
             } // end counting number of vertices that need a new Shell home
+
+          // The shell vertices counted in lNewShellVertexCount are already subtracted above.
+          lVerticesNeedingNewShell = lVertexCount;
         } // end the shell still connects to edgeuses or vertexuses branch
 
       // if any vertices no longer connect to pShell - need 1 or more new shells
-      if(bDoRegionNesting && ( lVertexCount - lNewShellVertexCount ) > 0 )
+      if(bDoRegionNesting && lVerticesNeedingNewShell > 0 )
         {
           sMarkLock.NewMark();  // increment the mark
           SmShell *pLastNewShell = NULL;
@@ -9056,7 +9084,6 @@ SmStatus SmBrep::RefreshGaps()
 {
   // init return
   SmStatus sRtn = SM_SUCCESS;
-  SmStatus sThisRtn = SM_SUCCESS;
 
   // locals
   ULONG ii ;
@@ -9069,13 +9096,11 @@ SmStatus SmBrep::RefreshGaps()
 
   // for every Edgeuse - refresh gap cache
   for(ii=0;ii<sEdgeuses.GetSize();ii++)
-    { sThisRtn = sEdgeuses[ii]->RefreshGaps(); }
-  if(sThisRtn != SM_SUCCESS) { sRtn = SM_ERR ; }
+    { if(sEdgeuses[ii]->RefreshGaps() != SM_SUCCESS) { sRtn = SM_ERR ; } }
 
   // for every Vertexuse - refresh gap cache
   for(ii=0;ii<sVertexuses.GetSize();ii++)
-    { sThisRtn = sVertexuses[ii]->RefreshGaps() ; }
-  if(sThisRtn != SM_SUCCESS) { sRtn = SM_ERR ; }
+    { if(sVertexuses[ii]->RefreshGaps() != SM_SUCCESS) { sRtn = SM_ERR ; } }
 
   // all done
   return sRtn;
@@ -9101,7 +9126,8 @@ SmStatus SmBrep::RefreshTols()
   if(m_pVertexListHead) GetVertices(sVertices) ;
 
   // Refresh all cached gaps - Values are used by SmTol to compute ZoneTol3d values
-  RefreshGaps() ;
+  // A failure does not stop the tolerance refresh below, but is returned at the end.
+  SmStatus sRtn = RefreshGaps() ;
 
 #ifdef SM_USE_OLDTOL 
   SM_OLDTOL_LINE // for every Face, Edge, and Vertex - refresh Tol
@@ -9151,7 +9177,7 @@ SmStatus SmBrep::RefreshTols()
 #endif // SM_USE_NEWTOL
 
   // all done
-  return SM_SUCCESS ;
+  return sRtn ;
 
 } // end SmBrep::RefreshTols
 
@@ -9552,6 +9578,47 @@ void SmBrep::GetTopologicalVertices(SmTArray<SmVertex*> & rTopoVertices) const
 } // end SmBrep::GetTopologicalVertices
 
 /*******************************************************************//**
+PURPOSE: Remove inner vertex loops made redundant by gluing two vertices
+         on the same face. An edge through the vertex already represents
+         it on that face. An isolated vertex needs one loop.
+***********************************************************************/
+static SmStatus sm_RemoveRedundantVertexLoops
+  (SmFace   *pFace,    // in : face shared by the two vertices before gluing
+   SmVertex *pVertex)  // in : surviving vertex with all its vertexuses
+{
+  SmFaceuse *pFaceuse = pFace->GetUpwardFaceuse();
+
+  // The caller selects faces with more than one loop. If the first loop
+  // is a point, leave the face's loops intact for boundary repair.
+  if (pFaceuse->Get1stLoopuse()->IsVertexLoopuse())
+    { return SM_SUCCESS; }
+
+  SM_PTR_ARRAY(sVertexuses, SmVertexuse, 16);
+  SM_PTR_ARRAY(sPointLoops, SmLoop, 4);
+  pVertex->GetVertexusesOfFace(pFace,sVertexuses);
+
+  SmBoolean bHasIncidentEdge = FALSE;
+  for (ULONG ii = 0; ii < sVertexuses.GetSize(); ++ii)
+    {
+      SmVertexuse *pVU = sVertexuses[ii];
+      if (pVU->GetFaceuse() != pFaceuse) { continue; } // visit each loop once
+
+      if (pVU->IsEdgeVertexuse())
+        { bHasIncidentEdge = TRUE; }
+      else
+        { sPointLoops.Add(pVU->GetLoopuse()->GetLoop()); }
+    }
+
+  // An incident edge already represents the vertex on this face.
+  // Otherwise retain the first point loop. DeleteInnerLoop removes both uses.
+  ULONG lFirstToDelete = bHasIncidentEdge ? 0 : 1;
+  for (ULONG ii = lFirstToDelete; ii < sPointLoops.GetSize(); ++ii)
+    { SER(pFace->DeleteInnerLoop(sPointLoops[ii])); }
+
+  return SM_SUCCESS;
+}
+
+/*******************************************************************//**
 PURPOSE: Combine the topology of two vertices, delete one, and
     save the other.
 
@@ -9561,6 +9628,7 @@ NOTES:
     The surviving vertex retains its point,
     inherits the deleted vertex's vertexuses, and
     has its tolerance increased to contain the deleted vertex if needed.
+    Redundant inner vertex loops are removed on faces shared by both vertices.
 
     When glueing these vertices together causes two shells to merge,
     all the faceuses of one shell are moved to the other and that
@@ -9606,11 +9674,14 @@ SmBoolean bDebugMe = FALSE;
   // Notify faces of vertex being deleted of editing operation
   SmFace *pFData[16];
   SmTArray<SmFace*> sFaces(16,pFData);
+  SM_PTR_ARRAY(sSharedFaces, SmFace, 8);
   pVertexToDelete->GetFaces(sFaces);
   for (ULONG kk=0; kk<sFaces.GetSize(); kk++)
     {
       SmFace *pFace = sFaces[kk];
       pFace->Notify(SM_NO_PRE_EDIT, pFace, this, NULL);
+      if (pFace->GetUpwardFaceuse()->GetSize() > 1 && pSurvivingVertex->IsConnectedTo(pFace))
+        { sSharedFaces.Add(pFace); }
     }
 
   // get distance between vertex pair
@@ -9791,9 +9862,14 @@ SmBoolean bDebugMe = FALSE;
       SM_ASSERT(pDelVShell != NULL) ; delete pDelVShell ; pDelVShell = NULL ;
     }
 
-  // all done
-  return SM_SUCCESS;
+  for (ULONG ii = 0; ii < sSharedFaces.GetSize(); ++ii)
+    {
+      SER(sm_RemoveRedundantVertexLoops
+        (sSharedFaces[ii],     // in : face shared by the two vertices before gluing
+         pSurvivingVertex));  // in : surviving vertex with all its vertexuses
+    }
 
+  return SM_SUCCESS;
 } // end SmBrep::GlueVertices
 
 /*******************************************************************//**
@@ -12230,6 +12306,209 @@ SmBoolean bDebugMe = FALSE ;
 } // end sm_RedistributeSeamUVTrimCurves
 
 /*******************************************************************//**
+PURPOSE: Get the varying UV interval of a straight natural-boundary curve.
+***********************************************************************/
+static SmStatus sm_GetNaturalSeamInterval
+  (const SmCrvOnSurf *pCurve,        // in : defining 3D seam curve
+   const SmExtent1d  &crInterval,    // in : interval of the seam curve
+   const SmSurface   &crSurface,     // in : face surface
+   const SmExtent2d  &crDomain,      // in : natural surface domain
+   SmSurfParamType   &reSeam,        // out: constant parameter direction
+   SmExtent1d        &rSeamInterval) // out: varying UV parameter interval
+{
+  // Init returns
+  reSeam = SM_SP_NEITHER;
+  rSeamInterval.Init();
+
+  // If the defining curve and surface are not the same, then it is not a seam.
+  if(!(*pCurve->GetBaseSurface() == crSurface))
+    { return SM_SUCCESS; }
+  
+  // If the defining UV curve is not a line, then it is not a seam.
+  const SmCurve *pUV = pCurve->GetUVCurve(); 
+  if (pUV->GetNumberControlPoints() != 2 || pUV->GetDegree() != 1)
+    { return SM_SUCCESS; }
+
+  // Evaluate the endpoints of this segment, which may cover only part of a seam.
+  SmPoint3d sStart,sEnd;
+  SER(pUV->EvaluatePoint(crInterval.GetMin(),sStart));
+  SER(pUV->EvaluatePoint(crInterval.GetMax(),sEnd));
+
+  // Match the domain-scaled parameter tolerance used for full-period checks.
+  SmPoint2d    sMin = crDomain.GetMin(), sMax = crDomain.GetMax();
+  SmScaledZero sUTol(1e-8*crDomain.XLength()), sVTol(1e-8*crDomain.YLength());
+
+  // A U seam has constant U on either U boundary; a V seam is analogous.
+  SmBoolean bUSeam =    SmTol::AreSameParam(sStart.x,sEnd.x,&sUTol)
+                    && (SmTol::AreSameParam(sStart.x,sMin.x,&sUTol) || SmTol::AreSameParam(sStart.x,sMax.x,&sUTol));
+  SmBoolean bVSeam =    SmTol::AreSameParam(sStart.y,sEnd.y,&sVTol)
+                    && (SmTol::AreSameParam(sStart.y,sMin.y,&sVTol) || SmTol::AreSameParam(sStart.y,sMax.y,&sVTol));
+  if(!bUSeam && !bVSeam)
+    { return SM_SUCCESS; }
+
+  // Intervals shorter than the tolerance are not valid seam segments.
+  rSeamInterval.AddValue(bUSeam ? sStart.y : sStart.x);
+  rSeamInterval.AddValue(bUSeam ? sEnd.y : sEnd.x);
+  if(rSeamInterval.GetLength() <= (bUSeam ? sVTol : sUTol))
+    { return SM_SUCCESS; }
+
+  // Set the seam parameter direction and return success.
+  reSeam = bUSeam ? SM_SP_U : SM_SP_V;
+
+  return SM_SUCCESS;
+}
+
+static SmBoolean sm_SeamIntervalLess(SmExtent1d sFirst, SmExtent1d sSecond, void *)
+{ return sFirst.GetMin() < sSecond.GetMin(); }
+
+/*******************************************************************//**
+PURPOSE: Recognize completion of the first nonseparating periodic seam.
+
+NOTES: The curve, together with any segments already inserted into its loop,
+       must cover one full natural boundary exactly once. The UV curves are
+       defining SmCrvOnSurf geometry, not optional edgeuse trims. Other loops
+       must be interior holes or isolated vertices. CurveOnClassify partitions
+       the seam at existing vertices before MergeIntervals inserts its edges.
+       This deliberately excludes already cut faces and singly periodic
+       surfaces, where even a closed seam can separate the retained face.
+***********************************************************************/
+static SmBoolean sm_IsFirstNonseparatingSeam
+  (SmFace            *pFace,      // in : face receiving the seam
+   SmVertexuse       *pStartVU,   // in : start vertexuse
+   SmVertexuse       *pEndVU,     // in : end vertexuse
+   const SmCrvOnSurf *pCurve,     // in : defining 3D seam curve
+   const SmExtent1d  &crInterval) // in : interval of the seam curve
+{
+  // Validate inputs.
+  if(pFace == NULL || pStartVU == NULL || pEndVU == NULL || pCurve == NULL)
+    { 
+      SE_MSG(SM_ERR_INVALID_INPUT, _T("Sm_IsFirstNonseparatingSeam: Invalid inputs"));
+      return FALSE; 
+    }
+  // A negative seam classification is expected for ordinary separating cuts.
+  // Completing the seam must join two ends of the same loopuse.
+  SmLoopuse *pSeamLU = pStartVU->GetLoopuse(); 
+  if(pSeamLU != pEndVU->GetLoopuse())
+    { return FALSE; }
+
+  // Get the surface and check that it is periodic in U and V without poles.
+  SmSurface *pSurface = pFace->GetSurface(); 
+  SmExtent2d sDomain = pSurface->GetNaturalUVDomain();
+  if(   !pSurface->IsPeriodic(sDomain,SM_SP_U)
+     || !pSurface->IsPeriodic(sDomain,SM_SP_V)
+     ||  pSurface->GetSingularities() != SM_SS_NONE)
+    { return FALSE; }
+
+  const SmPoint2d sMin = sDomain.GetMin(), sMax = sDomain.GetMax();
+  double          dWidth = sDomain.XLength(), dHeight = sDomain.YLength();
+  AER(dWidth > 0.0 && dHeight > 0.0);
+
+  // Find the natural-boundary interval supplied by the new edge.
+  SmSurfParamType eSeam = SM_SP_NEITHER;
+  SmExtent1d      sInterval;
+  if(SM_SUCCESS != sm_GetNaturalSeamInterval(pCurve,     // in : defining 3D seam curve
+                                             crInterval, // in : interval of the seam curve
+                                             *pSurface,  // in : face surface
+                                             sDomain,    // in : natural surface domain
+                                             eSeam,      // out: constant parameter direction
+                                             sInterval)  // out: varying UV parameter interval
+      || eSeam == SM_SP_NEITHER)
+    { return FALSE; }
+
+  SmTArray<SmExtent1d> sIntervals;
+  sIntervals.Add(sInterval);
+  if(!pSeamLU->IsVertexLoopuse())
+    {
+      // Earlier intervals join vertex loops into one open chain. Its edges
+      // must each be used twice, in opposite directions, by this loopuse.
+      if(pStartVU->GetVertex() == pEndVU->GetVertex())
+        { return FALSE; }
+
+      SmTArray<SmEdge*> sEdges;
+      pSeamLU->GetEdges(sEdges);
+      ULONG lStartDegree = 0, lEndDegree = 0;
+      for(ULONG lEdge=0; lEdge<sEdges.GetSize(); ++lEdge)
+        {
+          SmEdge            *pEdge = sEdges[lEdge];
+          const SmCrvOnSurf *pSegment = SM_CAST_PTR(SmCrvOnSurf,pEdge->GetCurve());
+          SmSurfParamType    eSegmentSeam = SM_SP_NEITHER;
+
+          if(   !pSegment 
+             || SM_SUCCESS != sm_GetNaturalSeamInterval (pSegment,             // in : defining 3D seam curve
+                                                         pEdge->GetInterval(), // in : interval of the seam curve
+                                                         *pSurface,            // in : face surface
+                                                         sDomain,              // in : natural surface domain
+                                                         eSegmentSeam,         // out: constant parameter direction
+                                                         sInterval)            // out: varying UV parameter interval
+             || eSegmentSeam != eSeam)
+            { return FALSE; }
+
+          SmTArray<SmEdgeuse*> sUses;
+          pEdge->GetEdgeuses(sUses);
+          ULONG lSame = 0, lOpposite = 0;
+          for(ULONG lUse=0; lUse<sUses.GetSize(); ++lUse)
+            if(sUses[lUse]->GetLoopuse() == pSeamLU)
+              {
+                if(sUses[lUse]->GetOrientation() == SM_OT_SAME) { ++lSame; }
+                else if(sUses[lUse]->GetOrientation() == SM_OT_OPPOSITE) { ++lOpposite; }
+              }
+          if(lSame != 1 || lOpposite != 1)
+            { return FALSE; }
+
+          lStartDegree +=   (pEdge->GetStartVertex() == pStartVU->GetVertex())
+                         + (pEdge->GetEndVertex()   == pStartVU->GetVertex());
+          lEndDegree   +=   (pEdge->GetStartVertex() == pEndVU->GetVertex())
+                         + (pEdge->GetEndVertex()   == pEndVU->GetVertex());
+          sIntervals.Add(sInterval);
+        }
+      if(lStartDegree != 1 || lEndDegree != 1)
+        { return FALSE; }
+    }
+
+  // A complete period must have neither gaps nor overlapping segments.
+  SmExtent1d   sPeriod = eSeam == SM_SP_U ? sDomain.GetVInterval() : sDomain.GetUInterval();
+  SmScaledZero sParamTol(1e-8*sPeriod.GetLength());
+  sIntervals.ShellSort(sm_SeamIntervalLess,NULL);
+  double dEnd = sPeriod.GetMin();
+  for(ULONG lInterval=0; lInterval<sIntervals.GetSize(); ++lInterval)
+    {
+      if(!SmTol::AreSameParam(dEnd,sIntervals[lInterval].GetMin(),&sParamTol))
+        { return FALSE; }
+      dEnd = sIntervals[lInterval].GetMax();
+    }
+  if(!SmTol::AreSameParam(dEnd,sPeriod.GetMax(),&sParamTol))
+    { return FALSE; }
+
+  // All other edge loops must bound interior holes away from the seams.
+  SmTArray<SmLoop*> sLoops;
+  pFace->GetLoops(sLoops);
+  for(ULONG lLoop=0; lLoop<sLoops.GetSize(); ++lLoop)
+    {
+      if(sLoops[lLoop] == pSeamLU->GetLoop())
+        { continue; }
+
+      // Vertex loops do not separate the face. CurveOnClassify has already
+      // divided the input curve at any vertices that lie on this seam.
+      if(sLoops[lLoop]->GetLoopuse()->IsVertexLoopuse())
+        { continue; }
+
+      SmOrientType eOrientation = SM_OT_UNKNOWN;
+      SmExtent2d   sBounds;
+      if(   !sLoops[lLoop]->IsClosedPtrs()
+         || pFace->ComputeLoopOrientation(sLoops[lLoop],eOrientation,&sBounds,TRUE) != SM_SUCCESS
+         || eOrientation != SM_OT_OPPOSITE)
+        { return FALSE; }
+
+      // Check that the hole stays farther than tolerance from every seam.
+      SmTol2d sUVTol = SmTol::MapTo2d(pFace->GetTolerance(),sBounds.GetMin(),*pSurface); 
+      if(   sBounds.GetMin().x <= sMin.x+sUVTol || sBounds.GetMax().x >= sMax.x-sUVTol
+         || sBounds.GetMin().y <= sMin.y+sUVTol || sBounds.GetMax().y >= sMax.y-sUVTol)
+        { return FALSE; }
+    }
+  return TRUE;
+}
+
+/*******************************************************************//**
 PURPOSE: This method creates a new edge within a face.
 
 NOTES: 
@@ -12238,6 +12517,13 @@ NOTES:
   2.) Input curves get owned by NewEdge. Don't delete them after this call.
     
   3.) Required: pBrep->m_bEditingEnabled flag == TRUE.
+
+  4.) Completing the first seam on an uncut doubly periodic face can create
+      a new loop without a new face. The input and any earlier segments must
+      be SmCrvOnSurf seams. Other loops may be interior holes or isolated
+      vertices. Input intervals must already be divided at intersecting
+      vertices, as CurveOnClassify does before MergeIntervals. Both seam sides
+      remain on the face; insert the orthogonal seam before full UV validation.
 ***********************************************************************/
 SmStatus SmBrep::MakeEdgeInFaceWithVU
   (SmFace           * pFace,             // in : Face where new edge goes
@@ -12396,20 +12682,20 @@ SmBoolean bDebugMe=FALSE;
   }
 #endif // end SM_DEBUG_CODE
 
-  // Memory allocation
-  // create 1 new Edge and 4 new Edgeuses and 1 new Vertexuse for each Edgeuse.
-  // 4 Edgeuses are needed because an edge is used twice on each side of the face.
-  // let Edgeuse 1 & 2 = top Edgeuses and
-  //     Edgeuse 3 & 4 = bottom Edgeuses.
-  SmEdge      * pNewE   = new (this) SmEdge();      NER(pNewE);
-  SmEdgeuse   * pNewEU1 = new (this) SmEdgeuse();   NER(pNewEU1);
-  SmEdgeuse   * pNewEU2 = new (this) SmEdgeuse();   NER(pNewEU2);
-  SmEdgeuse   * pNewEU3 = new (this) SmEdgeuse();   NER(pNewEU3);
-  SmEdgeuse   * pNewEU4 = new (this) SmEdgeuse();   NER(pNewEU4);
-  SmVertexuse * pNewVU1 = new (this) SmVertexuse(); NER(pNewVU1);
-  SmVertexuse * pNewVU2 = new (this) SmVertexuse(); NER(pNewVU2);
-  SmVertexuse * pNewVU3 = new (this) SmVertexuse(); NER(pNewVU3);
-  SmVertexuse * pNewVU4 = new (this) SmVertexuse(); NER(pNewVU4);
+  // Decide before editing: a full periodic cut can split the boundary without
+  // separating the face. A same-vertex/same-loop connection alone is insufficient.
+  // Implementation restriction: only SmCrvOnSurf seams, as supplied by
+  // SplitAtSeam, are recognized using their defining UV curves. Equivalent
+  // SmCircle or SmBSplineCurve seams are not yet recognized and follow the
+  // existing same-loop face-splitting path. This curve-type restriction is
+  // an implementation limitation, not a requirement of the BRep topology.
+  const SmCrvOnSurf *pOnSurf = SM_CAST_PTR(SmCrvOnSurf,p3DCurve);
+  SmBoolean         bNewLoopWithoutNewFace = pOnSurf != NULL && sm_IsFirstNonseparatingSeam
+    (pFace,       // in : face receiving the seam
+     pStartVU,    // in : start vertexuse
+     pEndVU,      // in : end vertexuse
+     pOnSurf,     // in : defining 3D seam curve
+     crInterval); // in : interval of the seam curve
 
   // Create UV Curve if it is not input
 // GWC:NOTE??? could this all be replaced with a call to SmEdgeuse::CreateUVTrimCurve
@@ -12509,6 +12795,31 @@ SmBoolean bDebugMe=FALSE;
     {
       SE(SM_ERR); 
     }
+
+  // copy the UV trim for the bottom Edgeuses before attaching any curve, so a failed copy leaves them all free
+  SmObjDelete sCleanBuiltUV(pUVTrimCurve != pOptUVTrimCurve ? pUVTrimCurve : NULL); // a trim made here, until a top Edgeuse takes it
+  SmTypedDelete<SmDropCurveFail*> sCleanBuiltFail(pUVTrimCurve != pOptUVTrimCurve ? pUVDropCurveFail : NULL); // made with that trim
+  SmCurve * pCopy = NULL;
+  if(pUVTrimCurve != NULL) { SER(pUVTrimCurve->Copy(*GetContext(),pCopy)); }
+  SmObjDelete sCleanCopy(pCopy); // until a bottom Edgeuse takes it
+  SmDropCurveFail * pUVDropCurveFailCopy = NULL ;
+  if(pUVTrimCurve != NULL && pUVDropCurveFail) { SER(pUVDropCurveFail->Copy(pUVDropCurveFailCopy)); }
+  SmTypedDelete<SmDropCurveFail*> sCleanFailCopy(pUVDropCurveFailCopy);
+
+  // Memory allocation, after the steps that can fail, so a failure leaves nothing half-built
+  // create 1 new Edge and 4 new Edgeuses and 1 new Vertexuse for each Edgeuse.
+  // 4 Edgeuses are needed because an edge is used twice on each side of the face.
+  // let Edgeuse 1 & 2 = top Edgeuses and
+  //     Edgeuse 3 & 4 = bottom Edgeuses.
+  SmEdge      * pNewE   = new (this) SmEdge();      NER(pNewE);
+  SmEdgeuse   * pNewEU1 = new (this) SmEdgeuse();   NER(pNewEU1);
+  SmEdgeuse   * pNewEU2 = new (this) SmEdgeuse();   NER(pNewEU2);
+  SmEdgeuse   * pNewEU3 = new (this) SmEdgeuse();   NER(pNewEU3);
+  SmEdgeuse   * pNewEU4 = new (this) SmEdgeuse();   NER(pNewEU4);
+  SmVertexuse * pNewVU1 = new (this) SmVertexuse(); NER(pNewVU1);
+  SmVertexuse * pNewVU2 = new (this) SmVertexuse(); NER(pNewVU2);
+  SmVertexuse * pNewVU3 = new (this) SmVertexuse(); NER(pNewVU3);
+  SmVertexuse * pNewVU4 = new (this) SmVertexuse(); NER(pNewVU4);
 
   // connect the 3DCurve to the new Edge
   pNewE->SetCurve(p3DCurve, FALSE) ; // FALSE = don't delete preExisting Curve, only because pNewE->Curve == NULL
@@ -12625,13 +12936,11 @@ SmBoolean bDebugMe=FALSE;
              pUVTrimCurve->SetOwner(pNewEU2) ;
              pNewEU2->m_pDropCurveFail = pUVDropCurveFail;
            }
+      sCleanBuiltUV.Clear();
+      sCleanBuiltFail.Clear();
 
-      // connect a copy of UVCurve to bottom Edgeuse
-      SmCurve * pCopy = NULL;
-      SER(pUVTrimCurve->Copy(*GetContext(),pCopy));
+      // connect the copy of UVCurve to bottom Edgeuse
       SmBSplineCurve *pUVTrimCurveCopy = SM_CAST_PTR(SmBSplineCurve,pCopy);
-      SmDropCurveFail * pUVDropCurveFailCopy = NULL ; 
-      if(pUVDropCurveFail) { SER(pUVDropCurveFail->Copy(pUVDropCurveFailCopy)); }
 
       // If this is a seam, translate the uv curve to the opposite side of the domain.
 
@@ -12695,6 +13004,8 @@ SmBoolean bDebugMe=FALSE;
                                                    pUVTrimCurveCopy->SetOwner(pNewEU3) ;
                                                    pNewEU3->m_pDropCurveFail = pUVDropCurveFailCopy;
                                   }
+      sCleanCopy.Clear();
+      sCleanFailCopy.Clear();
     } // end pUVTrimCurve existence check
 
   // let new Edge tolerance = max(uvCurve Project Distance (if any),
@@ -12784,7 +13095,12 @@ SmBoolean bDebugMe=FALSE;
       SmFaceuse *pNewFU1 = NULL;
       SmFaceuse *pNewFU2 = NULL;
 
-      // split face creating 1 new face
+      if(bNewLoopWithoutNewFace)
+        {
+          pNewFU1 = pFace->GetUpwardFaceuse();
+          pNewFU2 = pNewFU1->GetMate();
+        }
+      else // separating cut: create one new face
         {
           // allocate the new face attached to a surface (with or without composite faces)
           pNewF              = new (this) SmFace(); NER(pNewF);
@@ -12880,451 +13196,472 @@ SmBoolean bDebugMe=FALSE;
       // Set NewEdge tolerance
       SM_OLDTOL_LINE pNewE->SetTolerance(smos_Max(sCurveZoneTol3d,GetTolerance()));
 
-      // First handle case where edge splits face on outer loop
-      if(pStartLoop->IsOuterLoop() )
+      if(bNewLoopWithoutNewFace)
         {
-          // Actually don't have to do anything additional here.
-        }
-      else // face is split by newEdge connecting an inner loop
-        {
-          // Check to make sure that the pNewLU1 orientation is
-          // oriented clockwise.  If not then switch the new and old
-          // loops faces.  The new will become an inner loop of the
-          // old face and the old will become the outer loop of a new
-          // face.  Swap orientations of the loopuses also.
-          SmOrientType eLoopOrient;
-
-          // Pass TRUE to force 3d computation: since we're constructing things here,
-          // the Brep might not be in a completed, legitimate state (e.g., Edges
-          // crossing seams, etc.), so don't trust uv trim curves.
-          if(pNewF->ComputeLoopOrientation( pNewL, eLoopOrient, NULL, TRUE  ) == SM_SUCCESS )
+          // Both boundary cycles belong to this face. Put one seam side first;
+          // the orthogonal seam will join the two cycles into its outer loop.
+          SER(pNewFU1->Remove(pOldLUTop));
+          SER(pNewFU2->Remove(pOldLUBot));
+          SER(pNewFU1->PreInsert(pOldLUTop));
+          SER(pNewFU2->PreInsert(pOldLUBot));
+          SmTArray<SmLoop*> sLoops;
+          pFace->GetLoops(sLoops);
+          for(ULONG lLoop=0; lLoop<sLoops.GetSize(); ++lLoop)
             {
-              if (eLoopOrient != SM_OT_SAME)
-                { // pNewL is inner loop swap with pFace
-                  if(pFace->ComputeLoopOrientation( pStartLoop, eLoopOrient, NULL, TRUE ) == SM_SUCCESS )
-                    {
-                      // Check to make sure that the loop we are switching with has
-                      // the correct orientation.
-                      if (eLoopOrient != SM_OT_SAME) 
-                        { SE(SM_ERR); }
+              SmLoopuse *pLU1,*pLU2;
+              sLoops[lLoop]->GetLoopuses(pLU1,pLU2);
+              pLU1->SetOrientation(lLoop == 0 ? SM_OT_SAME : SM_OT_OPPOSITE);
+              pLU2->SetOrientation(lLoop == 0 ? SM_OT_SAME : SM_OT_OPPOSITE);
+            }
+        }
+      else
+        {
+          // First handle case where edge splits face on outer loop
+          if(pStartLoop->IsOuterLoop() )
+            {
+              // Actually don't have to do anything additional here.
+            }
+          else // face is split by newEdge connecting an inner loop
+            {
+              // Check to make sure that the pNewLU1 orientation is
+              // oriented clockwise.  If not then switch the new and old
+              // loops faces.  The new will become an inner loop of the
+              // old face and the old will become the outer loop of a new
+              // face.  Swap orientations of the loopuses also.
+              SmOrientType eLoopOrient;
 
-                      // interchange pNewL and pStartLoop
-                      //   make pNewL an inner Loop on pFace
-                      //   make pStartLoop an outer Loop on pNewF
-                      SER(pNewF->RemoveLoop(pNewL));
-                      SER(pFace->RemoveLoop(pStartLoop));
+              // Pass TRUE to force 3d computation: since we're constructing things here,
+              // the Brep might not be in a completed, legitimate state (e.g., Edges
+              // crossing seams, etc.), so don't trust uv trim curves.
+              if(pNewF->ComputeLoopOrientation( pNewL, eLoopOrient, NULL, TRUE  ) == SM_SUCCESS )
+                {
+                  if (eLoopOrient != SM_OT_SAME)
+                    { // pNewL is inner loop swap with pFace
+                      if(pFace->ComputeLoopOrientation( pStartLoop, eLoopOrient, NULL, TRUE ) == SM_SUCCESS )
+                        {
+                          // Check to make sure that the loop we are switching with has
+                          // the correct orientation.
+                          if (eLoopOrient != SM_OT_SAME)
+                            { SE(SM_ERR); }
 
-                      SmLoopuse *pLU1, *pLU2;
-                      pStartLoop->GetLoopuses(pLU1,pLU2);
-                      pLU1->m_eOrientation = SM_OT_SAME;
-                      pLU2->m_eOrientation = SM_OT_SAME;
+                          // interchange pNewL and pStartLoop
+                          //   make pNewL an inner Loop on pFace
+                          //   make pStartLoop an outer Loop on pNewF
+                          SER(pNewF->RemoveLoop(pNewL));
+                          SER(pFace->RemoveLoop(pStartLoop));
 
-                      pNewL->GetLoopuses(pLU1,pLU2);
-                      pLU1->m_eOrientation = SM_OT_OPPOSITE;
-                      pLU2->m_eOrientation = SM_OT_OPPOSITE;
+                          SmLoopuse *pLU1, *pLU2;
+                          pStartLoop->GetLoopuses(pLU1,pLU2);
+                          pLU1->m_eOrientation = SM_OT_SAME;
+                          pLU2->m_eOrientation = SM_OT_SAME;
 
-                      SER(pNewF->InsertLoop(pStartLoop));
-                      SER(pFace->InsertLoop(pNewL));
+                          pNewL->GetLoopuses(pLU1,pLU2);
+                          pLU1->m_eOrientation = SM_OT_OPPOSITE;
+                          pLU2->m_eOrientation = SM_OT_OPPOSITE;
 
-                    } // end compute pStartLoop orientation success check
-                } // end pNewL an inner Loop check
-            } // end compute pNewL orientation success check
-        } // end newEdge connecting an innerLoop check
+                          SER(pNewF->InsertLoop(pStartLoop));
+                          SER(pFace->InsertLoop(pNewL));
 
-      // Now do nesting of inner loops of face to see if they go into
-      // the new face.  Note - don't need to nest outer loop, pNewLoop and pStartLoop
+                        } // end compute pStartLoop orientation success check
+                    } // end pNewL an inner Loop check
+                } // end compute pNewL orientation success check
+            } // end newEdge connecting an innerLoop check
 
-      // Note: Missing Seam case: It's possible that only one of the two Child Faces 
-      //  spawned from a split Parent Face is good enough for the upcoming
-      //  point classify when inserting a missing SeamEdge that has been
-      //  broken up into many segments by crossing Face innerLoop boundaries.
-      //
-      //  The problem is that when a missing SeamEdge segment splits a Face
-      //  with missing SeamEdges, one of its two child faces may continue to contain
-      //  missing seam edges until the very last SeamEdge segment is inserted. As long as the
-      //  Seam segments are inserted in order from one end of the surface to the other,
-      //  one of every pair of SplitFace children will be okay.  (I don't have a proof
-      //  of this, but I have many cases where its always been true. bug[603].
+          // Now do nesting of inner loops of face to see if they go into
+          // the new face.  Note - don't need to nest outer loop, pNewLoop and pStartLoop
 
-      // Check for faces with outerLoops with missing Seam edges and only classify points
-      // against the faces that don't have that problem.
+          // Note: Missing Seam case: It's possible that only one of the two Child Faces
+          //  spawned from a split Parent Face is good enough for the upcoming
+          //  point classify when inserting a missing SeamEdge that has been
+          //  broken up into many segments by crossing Face innerLoop boundaries.
+          //
+          //  The problem is that when a missing SeamEdge segment splits a Face
+          //  with missing SeamEdges, one of its two child faces may continue to contain
+          //  missing seam edges until the very last SeamEdge segment is inserted. As long as the
+          //  Seam segments are inserted in order from one end of the surface to the other,
+          //  one of every pair of SplitFace children will be okay.  (I don't have a proof
+          //  of this, but I have many cases where its always been true. bug[603].
 
-      SmLoopuse *pFaceOuterLoopuse = SM_CAST_PTR(SmLoopuse,pFace->GetUpwardFaceuse()->GetList()) ;
-      SmLoopuse *pNewFOuterLoopuse = SM_CAST_PTR(SmLoopuse,pNewF->GetUpwardFaceuse()->GetList()) ;
+          // Check for faces with outerLoops with missing Seam edges and only classify points
+          // against the faces that don't have that problem.
 
-      SmBoolean bFaceMissingSeam = pFaceOuterLoopuse->IsMissingSeamAtVertices() ; 
-      SmBoolean bNewFMissingSeam = pNewFOuterLoopuse->IsMissingSeamAtVertices() ; 
-      SmBoolean bClassifyToFace  = !bFaceMissingSeam ;
+          SmLoopuse *pFaceOuterLoopuse = SM_CAST_PTR(SmLoopuse,pFace->GetUpwardFaceuse()->GetList()) ;
+          SmLoopuse *pNewFOuterLoopuse = SM_CAST_PTR(SmLoopuse,pNewF->GetUpwardFaceuse()->GetList()) ;
 
-      SM_ASSERT_MSG(!bFaceMissingSeam || !bNewFMissingSeam, _T("SmBrep::MakeEdgeInFaceWithVU - broken assumption: Found two Split ChildFaces that both are missing Seams. \n\t\t Using hueristics to move inner loops to new faces.")) ;
+          SmBoolean bFaceMissingSeam = pFaceOuterLoopuse->IsMissingSeamAtVertices() ;
+          SmBoolean bNewFMissingSeam = pNewFOuterLoopuse->IsMissingSeamAtVertices() ;
+          SmBoolean bClassifyToFace  = !bFaceMissingSeam ;
+
+          SM_ASSERT_MSG(!bFaceMissingSeam || !bNewFMissingSeam, _T("SmBrep::MakeEdgeInFaceWithVU - broken assumption: Found two Split ChildFaces that both are missing Seams. \n\t\t Using hueristics to move inner loops to new faces.")) ;
 
 #ifdef SM_DEBUG_CODE
-      if (bDebugMe)
-        {
-          SM_DUMP(pFaceOuterLoopuse) ; 
-          SM_DUMP(pNewFOuterLoopuse) ;
-
-          ULONG di ;
-          SmTArray<SmVertexuse*> sVUs ;
-          pFaceOuterLoopuse->GetVertexuses(sVUs) ; 
-
-          smgfx_Erase();
-          smgfx_SetLook(1,2, 0,0,1) ; this->Draw(TRUE); sm_GraphicsLoop() ;
-          for(di=0;di<sVUs.GetSize();di++) 
-            { smgfx_SetLook(3,4, 1,0,0) ; if(sVUs[di]) sVUs[di]->Draw() ; sm_GraphicsLoop() ; }
-          smgfx_SetLook(3,4, 0,1,0) ; if(pFaceOuterLoopuse) pFaceOuterLoopuse->Draw(); sm_GraphicsLoop() ;
-          smgfx_SetLook(4,5, 1,0,1) ; if(pNewFOuterLoopuse) pNewFOuterLoopuse->Draw(); sm_GraphicsLoop() ;
-          sm_GraphicsLoop();
-        }
-#endif // SM_DEBUG_CODE
-
-      // move pFace->InnerLoops to pNewF when appropriate
-
-      // upcoming iter locals
-      SmPoint3d sTestPoint ;
-      double    dPointTol ;
-      SmTArray<SmEdge*> sEdges ;
-      SmTArray<SmLoop*> sFaceLoops ;
-      pFace->GetLoops(sFaceLoops) ;
-      // SmLoop  * pFaceOuterLoop = sFaceLoops[0] ;
-
-      // for every pFace->InnerLoop - move nested inner loops from pFace to pNewF as needed
-      for (ULONG i=1; i<sFaceLoops.GetSize();i++)
-        {
-          SmLoop * pLoop = sFaceLoops[i];
-
-          // skip StartLoop and NewLoop
-          if(   pLoop == pNewL
-             || pLoop == pStartLoop) 
-            { continue ; }
-
-          // locals
-          pLoop->GetEdges(sEdges);
-
-          // Get TestPoint: 
-          if (sEdges.GetSize() == 0)
-            {
-              // when VertexLoop - Grab vertex point
-              SmTArray<SmVertex*> sVertices;
-              pLoop->GetVertices(sVertices); // expect only 1
-              if (sVertices.GetSize() == 0) SER(SM_ERR);
-              dPointTol  = sVertices[0]->GetTolerance();
-              sTestPoint = sVertices[0]->GetPoint();
-            }
-          else 
-            {
-              // when EdgeLoop - Grab an edge midpoint
-              SmEdge   * pEdge = sEdges[0] ;
-              SmExtent1d sIvl  = pEdge->GetInterval() ;
-              dPointTol        = pEdge->GetTolerance() ;
-
-              SER(pEdge->GetCurve()->EvaluatePoint(sIvl.Evaluate(0.34567),sTestPoint)) ;
-            }
-
-#ifdef SM_DEBUG_CODE
-          // draw TestPoint(red), LoopBeingClassified(blue), pNewF(green)
           if (bDebugMe)
             {
+              SM_DUMP(pFaceOuterLoopuse) ;
+              SM_DUMP(pNewFOuterLoopuse) ;
+
               ULONG di ;
-              SmLoopuse *pLUT1, *pLUT2;
-              pLoop->GetLoopuses(pLUT1,pLUT2);
+              SmTArray<SmVertexuse*> sVUs ;
+              pFaceOuterLoopuse->GetVertexuses(sVUs) ;
 
               smgfx_Erase();
-              smgfx_SetLook(1,2, 0,0,1) ; this->Draw(TRUE) ; sm_GraphicsLoop() ;
-              smgfx_SetLook(3,4, 1,0,0); sTestPoint.Draw(); sm_GraphicsLoop();
-              smgfx_SetLook(2,3, 0,1,0); pLUT1->Draw(); sm_GraphicsLoop();
-              smgfx_SetLook(2,3, 1,.5,0); for(di=0;di<sFaceLoops.GetSize();di++) 
-                                            { if(sFaceLoops[di] != pLoop) { sFaceLoops[di]->GetLoopuses(pLUT1,pLUT2); pLUT1->Draw() ; sm_GraphicsLoop() ; } }
-              smgfx_SetLook(4,5, 0,1,1); pNewF->Draw(); sm_GraphicsLoop();
-              smgfx_SetLook(5,6, 1,0,1); pFace->Draw(); sm_GraphicsLoop();
+              smgfx_SetLook(1,2, 0,0,1) ; this->Draw(TRUE); sm_GraphicsLoop() ;
+              for(di=0;di<sVUs.GetSize();di++)
+                { smgfx_SetLook(3,4, 1,0,0) ; if(sVUs[di]) sVUs[di]->Draw() ; sm_GraphicsLoop() ; }
+              smgfx_SetLook(3,4, 0,1,0) ; if(pFaceOuterLoopuse) pFaceOuterLoopuse->Draw(); sm_GraphicsLoop() ;
+              smgfx_SetLook(4,5, 1,0,1) ; if(pNewFOuterLoopuse) pNewFOuterLoopuse->Draw(); sm_GraphicsLoop() ;
               sm_GraphicsLoop();
             }
 #endif // SM_DEBUG_CODE
 
-          // classify locals
-          SmFace               * pTgtFace   = bClassifyToFace ? pFace : pNewF ;
-          SmFace               * pOtherFace = bClassifyToFace ? pNewF : pFace ;
-          SmPointClassification  sPointClass(dPointTol, GetContext()) ;
-          SmBoolean              bNeedMove = FALSE ;
+          // move pFace->InnerLoops to pNewF when appropriate
 
-          if(bNewFMissingSeam && bFaceMissingSeam )
-          {
-              SmExtent2d  sFaceDomain, sNewFDomain;
-              SmSurface  *pSurface = pFace->GetSurface();
-              SmBoolean   bSuccess = FALSE;
-              SmPoint2d   sUV;
-              double      dGap;
-              
-              pFace->CalculateUVDomainFromUVTrimCurves( sFaceDomain, TRUE) ;
-              pNewF->CalculateUVDomainFromUVTrimCurves( sNewFDomain, TRUE) ;
+          // upcoming iter locals
+          SmPoint3d sTestPoint ;
+          double    dPointTol ;
+          SmTArray<SmEdge*> sEdges ;
+          SmTArray<SmLoop*> sFaceLoops ;
+          pFace->GetLoops(sFaceLoops) ;
+          // SmLoop  * pFaceOuterLoop = sFaceLoops[0] ;
 
-              SmBoolean bIsMulti;
-              pSurface->DropPoint(
-                  sTestPoint, pSurface->GetNaturalUVDomain(), NULL, bSuccess, sUV, dGap, bIsMulti);
-              
-              bNeedMove = sNewFDomain.ContainsPoint2d( sUV ) ? TRUE : FALSE;
-          }
-          else
-          {
-              // classify TestPoint against pTgtFace outerLoop
-              if(SM_SUCCESS != pTgtFace->Point3DClassify( sTestPoint,  // in : 3dPoint to classify
-                                                            dPointTol,   // in : Obj ZoneTol3d assoc with 3dPoint, if none, use:SmTol::GetZoneTol3d(Brep_Context_Or_NULL)
-                                                            FALSE,       // in : TRUE = intersect point with Face boundaries
-                                                                         //             before doing loop-containment tests.
-                                                                         //      FALSE= skip intersections go straight to
-                                                                         //             loop-containment tests.
-                                                            sPointClass, // out: Point classification for this point.
-                                                                         //      oneof SM_PC_UNKNOWN = point outside of Face
-                                                                         //            SM_PC_FACE    = point in Face
-                                                                         //            SM_PC_EDGE    = point on Edge boundary of Face
-                                                                         //            SM_PC_VERTEX  = point on Vertex boundary of Face
-                                                            NULL,        // in : Optional Guess UV for Point Drop, NULL to ignore, default:[NULL]
-                                                            TRUE ) )       // in : TRUE = classify against outer loop only, FALSE = all loops, default:[FALSE]
-              { // try again with larger tolerance
-                  if(pTgtFace->Point3DClassify( sTestPoint, dPointTol*100.0, FALSE, sPointClass, NULL, TRUE ) != SM_SUCCESS )
-                  {
-                      // give up - moving or not moving is a 50/50 chance here - force the move
-                      sPointClass.SetClassObject( bClassifyToFace ? SM_PC_UNKNOWN : SM_PC_FACE, NULL) ;
-                  }
-              }
+          // for every pFace->InnerLoop - move nested inner loops from pFace to pNewF as needed
+          for (ULONG i=1; i<sFaceLoops.GetSize();i++)
+            {
+              SmLoop * pLoop = sFaceLoops[i];
 
-              // When bClassifyToFace is TRUE and TestPoint classifies to outside the TgtFace we're done.
-              //  However it's possible that the TestLoop still has to be moved even though it's inside the 
-              //  TgtFace when TestLoop is also inside NewFace due to nesting as shown below:
-              //     +----------------------+
-              //     |                      |\ OldFace
-              //     |   +--------------+   |
-              //     |   |              |\  |
-              //     |   |  +--------+  | \ |
-              //     |   |  |        |\ |  \|
-              //     |   |  +--------+  +   +
-              //     |   |              |\  |\ NewFace Made from new geometry being merged into OldFace happens
-              //     |   +--------------+ \ |   to contain one of OldFace's internal loops
-              //     |                      +
-              //     +----------------------+\ TestLoop containing TestPoint has to be moved from OldFace to NewFace.
-              //
-              // The internal TestLoop is inside both OldFace and NewFace when classified only to the
-              //   outer boundaries of the OldFace and NewFace.
-              // We have a problem: when bClassifyToFace == TRUE everything is okay and we can 
-              //      test for nesting by classifying points to both pNewFace and pOldFace outer boundaries.
-              // However, when bClassifyToFace == FALSE we are working with a missing seam.  That means the input 
-              //      OldFace is modeling a closed surface with two 'outer' loops.  Our system can't represent that
-              //      and we are trying to extend this algorithm to work in the face of that database problem because
-              //      this algorithm will be run to heal that case.  The assumption here is that when OldFace is missing a 
-              //      seam, NewFace will be a properly defined face with just one outerloop.  The booelan bClassifyToFace
-              //      is set so that point classifications will be done against Faces with just one valid outerloop.
-              //      But when the algorithm runs into nesting - (adding new geometry closes NewFace loop that's contained within
-              //      OldFace and an OldFace innerLoop happens to be inside the NewFace outer boundary) the method for
-              //      identifying such cases with all Seam edges is to identify the nesting by classifying LoopSamplePoints
-              //      from The innerLoop and NewFace against the outerLoop of OldFace.  When Seam edges are missing
-              //      we can't classify points against the OldFace outer boundary.  It's easy to turn the above example
-              //      into a nesting loop problem when missing a seam by just building the above topology on the side of 
-              //      a cylinder missing its seam. Something extra has to be done to support this last case.
-              //
-              // An efficiency opportunity:  When OldFace and NewFace outer boundaries share an edge or adding a 
-              //     VertexLoop - nesting is not possible.
+              // skip StartLoop and NewLoop
+              if(   pLoop == pNewL
+                 || pLoop == pStartLoop)
+                { continue ; }
+
+              // locals
+              pLoop->GetEdges(sEdges);
+
+              // Get TestPoint:
+              if (sEdges.GetSize() == 0)
+                {
+                  // when VertexLoop - Grab vertex point
+                  SmTArray<SmVertex*> sVertices;
+                  pLoop->GetVertices(sVertices); // expect only 1
+                  if (sVertices.GetSize() == 0) SER(SM_ERR);
+                  dPointTol  = sVertices[0]->GetTolerance();
+                  sTestPoint = sVertices[0]->GetPoint();
+                }
+              else
+                {
+                  // when EdgeLoop - Grab an edge midpoint
+                  SmEdge   * pEdge = sEdges[0] ;
+                  SmExtent1d sIvl  = pEdge->GetInterval() ;
+                  dPointTol        = pEdge->GetTolerance() ;
+
+                  SER(pEdge->GetCurve()->EvaluatePoint(sIvl.Evaluate(0.34567),sTestPoint)) ;
+                }
 
 #ifdef SM_DEBUG_CODE
-              SmBoolean bObsoleteInnerFaceSort = TRUE;
-              SmBoolean bNeedMoveObsolete = FALSE;
-              // obsolete code that did not consider having nested loops - replaced by the acre of cases above
-              if(bObsoleteInnerFaceSort )
+              // draw TestPoint(red), LoopBeingClassified(blue), pNewF(green)
+              if (bDebugMe)
+                {
+                  ULONG di ;
+                  SmLoopuse *pLUT1, *pLUT2;
+                  pLoop->GetLoopuses(pLUT1,pLUT2);
+
+                  smgfx_Erase();
+                  smgfx_SetLook(1,2, 0,0,1) ; this->Draw(TRUE) ; sm_GraphicsLoop() ;
+                  smgfx_SetLook(3,4, 1,0,0); sTestPoint.Draw(); sm_GraphicsLoop();
+                  smgfx_SetLook(2,3, 0,1,0); pLUT1->Draw(); sm_GraphicsLoop();
+                  smgfx_SetLook(2,3, 1,.5,0); for(di=0;di<sFaceLoops.GetSize();di++)
+                                                { if(sFaceLoops[di] != pLoop) { sFaceLoops[di]->GetLoopuses(pLUT1,pLUT2); pLUT1->Draw() ; sm_GraphicsLoop() ; } }
+                  smgfx_SetLook(4,5, 0,1,1); pNewF->Draw(); sm_GraphicsLoop();
+                  smgfx_SetLook(5,6, 1,0,1); pFace->Draw(); sm_GraphicsLoop();
+                  sm_GraphicsLoop();
+                }
+#endif // SM_DEBUG_CODE
+
+              // classify locals
+              SmFace               * pTgtFace   = bClassifyToFace ? pFace : pNewF ;
+              SmFace               * pOtherFace = bClassifyToFace ? pNewF : pFace ;
+              SmPointClassification  sPointClass(dPointTol, GetContext()) ;
+              SmBoolean              bNeedMove = FALSE ;
+
+              if(bNewFMissingSeam && bFaceMissingSeam )
               {
-                  bNeedMoveObsolete = bClassifyToFace ? sPointClass.GetPointClass() == SM_PC_UNKNOWN
-                      : sPointClass.GetPointClass() != SM_PC_UNKNOWN;
+                  SmExtent2d  sFaceDomain, sNewFDomain;
+                  SmSurface  *pSurface = pFace->GetSurface();
+                  SmBoolean   bSuccess = FALSE;
+                  SmPoint2d   sUV;
+                  double      dGap;
+
+                  pFace->CalculateUVDomainFromUVTrimCurves( sFaceDomain, TRUE) ;
+                  pNewF->CalculateUVDomainFromUVTrimCurves( sNewFDomain, TRUE) ;
+
+                  SmBoolean bIsMulti;
+                  pSurface->DropPoint(
+                      sTestPoint, pSurface->GetNaturalUVDomain(), NULL, bSuccess, sUV, dGap, bIsMulti);
+
+                  bNeedMove = sNewFDomain.ContainsPoint2d( sUV ) ? TRUE : FALSE;
               }
+              else
+              {
+                  // classify TestPoint against pTgtFace outerLoop
+                  if(SM_SUCCESS != pTgtFace->Point3DClassify( sTestPoint,  // in : 3dPoint to classify
+                                                                dPointTol,   // in : Obj ZoneTol3d assoc with 3dPoint, if none, use:SmTol::GetZoneTol3d(Brep_Context_Or_NULL)
+                                                                FALSE,       // in : TRUE = intersect point with Face boundaries
+                                                                             //             before doing loop-containment tests.
+                                                                             //      FALSE= skip intersections go straight to
+                                                                             //             loop-containment tests.
+                                                                sPointClass, // out: Point classification for this point.
+                                                                             //      oneof SM_PC_UNKNOWN = point outside of Face
+                                                                             //            SM_PC_FACE    = point in Face
+                                                                             //            SM_PC_EDGE    = point on Edge boundary of Face
+                                                                             //            SM_PC_VERTEX  = point on Vertex boundary of Face
+                                                                NULL,        // in : Optional Guess UV for Point Drop, NULL to ignore, default:[NULL]
+                                                                TRUE ) )       // in : TRUE = classify against outer loop only, FALSE = all loops, default:[FALSE]
+                  { // try again with larger tolerance
+                      if(pTgtFace->Point3DClassify( sTestPoint, dPointTol*100.0, FALSE, sPointClass, NULL, TRUE ) != SM_SUCCESS )
+                      {
+                          // give up - moving or not moving is a 50/50 chance here - force the move
+                          sPointClass.SetClassObject( bClassifyToFace ? SM_PC_UNKNOWN : SM_PC_FACE, NULL) ;
+                      }
+                  }
+
+                  // When bClassifyToFace is TRUE and TestPoint classifies to outside the TgtFace we're done.
+                  //  However it's possible that the TestLoop still has to be moved even though it's inside the
+                  //  TgtFace when TestLoop is also inside NewFace due to nesting as shown below:
+                  //     +----------------------+
+                  //     |                      |\ OldFace
+                  //     |   +--------------+   |
+                  //     |   |              |\  |
+                  //     |   |  +--------+  | \ |
+                  //     |   |  |        |\ |  \|
+                  //     |   |  +--------+  +   +
+                  //     |   |              |\  |\ NewFace Made from new geometry being merged into OldFace happens
+                  //     |   +--------------+ \ |   to contain one of OldFace's internal loops
+                  //     |                      +
+                  //     +----------------------+\ TestLoop containing TestPoint has to be moved from OldFace to NewFace.
+                  //
+                  // The internal TestLoop is inside both OldFace and NewFace when classified only to the
+                  //   outer boundaries of the OldFace and NewFace.
+                  // We have a problem: when bClassifyToFace == TRUE everything is okay and we can
+                  //      test for nesting by classifying points to both pNewFace and pOldFace outer boundaries.
+                  // However, when bClassifyToFace == FALSE we are working with a missing seam.  That means the input
+                  //      OldFace is modeling a closed surface with two 'outer' loops.  Our system can't represent that
+                  //      and we are trying to extend this algorithm to work in the face of that database problem because
+                  //      this algorithm will be run to heal that case.  The assumption here is that when OldFace is missing a
+                  //      seam, NewFace will be a properly defined face with just one outerloop.  The booelan bClassifyToFace
+                  //      is set so that point classifications will be done against Faces with just one valid outerloop.
+                  //      But when the algorithm runs into nesting - (adding new geometry closes NewFace loop that's contained within
+                  //      OldFace and an OldFace innerLoop happens to be inside the NewFace outer boundary) the method for
+                  //      identifying such cases with all Seam edges is to identify the nesting by classifying LoopSamplePoints
+                  //      from The innerLoop and NewFace against the outerLoop of OldFace.  When Seam edges are missing
+                  //      we can't classify points against the OldFace outer boundary.  It's easy to turn the above example
+                  //      into a nesting loop problem when missing a seam by just building the above topology on the side of
+                  //      a cylinder missing its seam. Something extra has to be done to support this last case.
+                  //
+                  // An efficiency opportunity:  When OldFace and NewFace outer boundaries share an edge or adding a
+                  //     VertexLoop - nesting is not possible.
+
+#ifdef SM_DEBUG_CODE
+                  SmBoolean bObsoleteInnerFaceSort = TRUE;
+                  SmBoolean bNeedMoveObsolete = FALSE;
+                  // obsolete code that did not consider having nested loops - replaced by the acre of cases above
+                  if(bObsoleteInnerFaceSort )
+                  {
+                      bNeedMoveObsolete = bClassifyToFace ? sPointClass.GetPointClass() == SM_PC_UNKNOWN
+                          : sPointClass.GetPointClass() != SM_PC_UNKNOWN;
+                  }
 #endif // SM_DEBUG_COD
 
-              // remember when innerLoop needs to move
-              if(( bClassifyToFace == TRUE )                         // no missing seam
-                   && ( sPointClass.GetPointClass() == SM_PC_UNKNOWN ) )  // TestPoint is outside of TgtFace (TgtFace == pFace)
-              {
-                  // move the Loop
-                  bNeedMove = TRUE;
-              }
-              else if(( bClassifyToFace == TRUE )                        // no missing seam
-                        && ( sPointClass.GetPointClass() != SM_PC_UNKNOWN ) ) // TestPoint is inside TgtFace (TgtFace == pFace)
-              {
-                  // Check for nesting - classify TestPoint to OtherFace - if Inside
-                  //                       classify a NewFace->OuterLoop->TestPoint not on TgtFace's outerLoop against
-                  //                          TgtFace's outer loop. If also Inside, The loops nest - move the loop
-                  //                      otherwise don't move the loop
-                  SmTArray<SmEdge *> sTgtLoopEdges;
-                  SmTArray<SmEdge *> sOtherLoopEdges;
-                  pTgtFace->GetEdges( sTgtLoopEdges, NULL, TRUE) ; // TRUE = Get OuterLoop Edges only
-                  pOtherFace->GetEdges( sOtherLoopEdges, NULL, TRUE) ; // TRUE = Get OuterLoop Edges only
-                  SmBoolean bNoNesting = ( sTgtLoopEdges.GetSize() == 0 )
-                      || ( sOtherLoopEdges.GetSize() == 0 )
-                      || ( sTgtLoopEdges.HasCommonElements( sOtherLoopEdges )) ;
-
-                  // when nesting is not possible
-                  if(bNoNesting )
+                  // remember when innerLoop needs to move
+                  if(( bClassifyToFace == TRUE )                         // no missing seam
+                       && ( sPointClass.GetPointClass() == SM_PC_UNKNOWN ) )  // TestPoint is outside of TgtFace (TgtFace == pFace)
                   {
-                      bNeedMove = FALSE;
+                      // move the Loop
+                      bNeedMove = TRUE;
                   }
-                  else // need to check for nesting branch
+                  else if(( bClassifyToFace == TRUE )                        // no missing seam
+                            && ( sPointClass.GetPointClass() != SM_PC_UNKNOWN ) ) // TestPoint is inside TgtFace (TgtFace == pFace)
                   {
-                      // Classify TestPoint to OtherFace outerLoop
-                      if(SM_SUCCESS != pOtherFace->Point3DClassify( sTestPoint,  // in : 3dPoint to classify
-                                                                      dPointTol,   // in : Obj ZoneTol3d assoc with 3dPoint, if none, use:SmTol::GetZoneTol3d(Brep_Context_Or_NULL)
-                                                                      FALSE,       // in : TRUE = intersect point with Face boundaries
-                                                                                   //             before doing loop-containment tests.
-                                                                                   //      FALSE= skip intersections go straight to
-                                                                                   //             loop-containment tests.
-                                                                      sPointClass, // out: Point classification for this point.
-                                                                                   //      oneof SM_PC_UNKNOWN = point outside of Face
-                                                                                   //            SM_PC_FACE    = point in Face
-                                                                                   //            SM_PC_EDGE    = point on Edge boundary of Face
-                                                                                   //            SM_PC_VERTEX  = point on Vertex boundary of Face
-                                                                      NULL,        // in : Optional Guess UV for Point Drop, NULL to ignore, default:[NULL]
-                                                                      TRUE ) )       // in : TRUE = classify against outer loop only, FALSE = all loops, default:[FALSE]
-                      { // try again with larger tolerance
-                          if(pOtherFace->Point3DClassify( sTestPoint, dPointTol*100.0, FALSE, sPointClass, NULL, TRUE ) != SM_SUCCESS )
-                          {
-                              // give up - moving or not moving is a 50/50 chance here - force the move
-                              sPointClass.SetClassObject( bClassifyToFace ? SM_PC_UNKNOWN : SM_PC_FACE, NULL) ;
-                          }
-                      }
+                      // Check for nesting - classify TestPoint to OtherFace - if Inside
+                      //                       classify a NewFace->OuterLoop->TestPoint not on TgtFace's outerLoop against
+                      //                          TgtFace's outer loop. If also Inside, The loops nest - move the loop
+                      //                      otherwise don't move the loop
+                      SmTArray<SmEdge *> sTgtLoopEdges;
+                      SmTArray<SmEdge *> sOtherLoopEdges;
+                      pTgtFace->GetEdges( sTgtLoopEdges, NULL, TRUE) ; // TRUE = Get OuterLoop Edges only
+                      pOtherFace->GetEdges( sOtherLoopEdges, NULL, TRUE) ; // TRUE = Get OuterLoop Edges only
+                      SmBoolean bNoNesting = ( sTgtLoopEdges.GetSize() == 0 )
+                          || ( sOtherLoopEdges.GetSize() == 0 )
+                          || ( sTgtLoopEdges.HasCommonElements( sOtherLoopEdges )) ;
 
-                      // If TestPoint is also in OtherFace
-                      if(sPointClass.GetPointClass() != SM_PC_UNKNOWN )
+                      // when nesting is not possible
+                      if(bNoNesting )
                       {
-                          // find a test point on a OtherFace OuterLoop Edge that is not in the TgtFace OuterLoop
-
-                          // Get TestPoint: no need to check for VertexLoops - Grab an edge midpoint
-                          SmEdge   * pEdge = sOtherLoopEdges[0];
-                          SmExtent1d sIvl = pEdge->GetInterval();
-                          dPointTol = pEdge->GetTolerance();
-
-                          SER( pEdge->GetCurve()->EvaluatePoint( sIvl.Evaluate( 0.34567 ), sTestPoint )) ;
-
-                          // Classify OtherOuterLoop-TestPoint to TgtFace-outerLoop
-                          if(SM_SUCCESS != pTgtFace->Point3DClassify( sTestPoint,  // in : 3dPoint to classify
-                                                                        dPointTol,   // in : Obj ZoneTol3d assoc with 3dPoint, if none, use:SmTol::GetZoneTol3d(Brep_Context_Or_NULL)
-                                                                        FALSE,       // in : TRUE = intersect point with Face boundaries
-                                                                                     //             before doing loop-containment tests.
-                                                                                     //      FALSE= skip intersections go straight to
-                                                                                     //             loop-containment tests.
-                                                                        sPointClass, // out: Point classification for this point.
-                                                                                     //      oneof SM_PC_UNKNOWN = point outside of Face
-                                                                                     //            SM_PC_FACE    = point in Face
-                                                                                     //            SM_PC_EDGE    = point on Edge boundary of Face
-                                                                                     //            SM_PC_VERTEX  = point on Vertex boundary of Face
-                                                                        NULL,        // in : Optional Guess UV for Point Drop, NULL to ignore, default:[NULL]
-                                                                        TRUE ) )       // in : TRUE = classify against outer loop only, FALSE = all loops, default:[FALSE]
+                          bNeedMove = FALSE;
+                      }
+                      else // need to check for nesting branch
+                      {
+                          // Classify TestPoint to OtherFace outerLoop
+                          if(SM_SUCCESS != pOtherFace->Point3DClassify( sTestPoint,  // in : 3dPoint to classify
+                                                                          dPointTol,   // in : Obj ZoneTol3d assoc with 3dPoint, if none, use:SmTol::GetZoneTol3d(Brep_Context_Or_NULL)
+                                                                          FALSE,       // in : TRUE = intersect point with Face boundaries
+                                                                                       //             before doing loop-containment tests.
+                                                                                       //      FALSE= skip intersections go straight to
+                                                                                       //             loop-containment tests.
+                                                                          sPointClass, // out: Point classification for this point.
+                                                                                       //      oneof SM_PC_UNKNOWN = point outside of Face
+                                                                                       //            SM_PC_FACE    = point in Face
+                                                                                       //            SM_PC_EDGE    = point on Edge boundary of Face
+                                                                                       //            SM_PC_VERTEX  = point on Vertex boundary of Face
+                                                                          NULL,        // in : Optional Guess UV for Point Drop, NULL to ignore, default:[NULL]
+                                                                          TRUE ) )       // in : TRUE = classify against outer loop only, FALSE = all loops, default:[FALSE]
                           { // try again with larger tolerance
-                              if(pTgtFace->Point3DClassify( sTestPoint, dPointTol*100.0, FALSE, sPointClass, NULL, TRUE ) != SM_SUCCESS )
+                              if(pOtherFace->Point3DClassify( sTestPoint, dPointTol*100.0, FALSE, sPointClass, NULL, TRUE ) != SM_SUCCESS )
                               {
                                   // give up - moving or not moving is a 50/50 chance here - force the move
                                   sPointClass.SetClassObject( bClassifyToFace ? SM_PC_UNKNOWN : SM_PC_FACE, NULL) ;
                               }
                           }
 
-                          // Arrive here when innerLoop is in both TgtFace and OtherFace OuterLoops 
-                          // if OtherFace-OuterLoop is also in TgtFaceOuterLoop
-                          if(sPointClass.GetPointClass() != SM_PC_UNKNOWN ) // OtherFace OuterLoop inside TgtFaceOuterLoop
+                          // If TestPoint is also in OtherFace
+                          if(sPointClass.GetPointClass() != SM_PC_UNKNOWN )
                           {
-                              // move the InnerLoop
-                              bNeedMove = TRUE;
-                          } // end OtherFace nests inside TgtFace check
-                      } // innerLoop is also in OtherFace check
-                  } // end need to check for nesting branch
-              } // end bClassifyTOFace && PointClass.GetPointClass() != SM_PC_UNKNOWN branch
+                              // find a test point on a OtherFace OuterLoop Edge that is not in the TgtFace OuterLoop
 
-              else if(( bClassifyToFace == FALSE )                        // adding a MissingSeam
-                        && ( sPointClass.GetPointClass() != SM_PC_UNKNOWN ) )  // TestPoint is inside TgtFace (TgtFace=pNewF)
-              {
-                  // move the Loop
-                  bNeedMove = TRUE;
-              }
-              else if(( bClassifyToFace == FALSE )                        // adding a MissingSeam
-                        && ( sPointClass.GetPointClass() == SM_PC_UNKNOWN ) )  // TestPoint is outside TgtFace (TgtFace=pNewF)
-              {
-                  // This is the problem case - a seam is missing so we can't classify test points against
-                  // OldFace in case OldFace continues to have bits and pieces of its seam missing.
+                              // Get TestPoint: no need to check for VertexLoops - Grab an edge midpoint
+                              SmEdge   * pEdge = sOtherLoopEdges[0];
+                              SmExtent1d sIvl = pEdge->GetInterval();
+                              dPointTol = pEdge->GetTolerance();
 
-                  // don't move the Loop
-                  bNeedMove = FALSE;
+                              SER( pEdge->GetCurve()->EvaluatePoint( sIvl.Evaluate( 0.34567 ), sTestPoint )) ;
 
-                  // don't expect this case to occur - because when seam is missing we expect to be adding
-                  //  missing seam intervals.  In which case nesting should not be a problem.  If that's
-                  // not true then we need a new idea - 
-                  //   maybe force a classification with a specified sample line.
-                  //  A sample line that is known to run from TestPoint to a point on the Outerloop.
-                  //  Then that intersection has to be tested for for direction to see if its coming
-                  //  from the inside or the outside.  
-                  //  For now - just put in an assert that asks for more programming if the case ever comes up.
+                              // Classify OtherOuterLoop-TestPoint to TgtFace-outerLoop
+                              if(SM_SUCCESS != pTgtFace->Point3DClassify( sTestPoint,  // in : 3dPoint to classify
+                                                                            dPointTol,   // in : Obj ZoneTol3d assoc with 3dPoint, if none, use:SmTol::GetZoneTol3d(Brep_Context_Or_NULL)
+                                                                            FALSE,       // in : TRUE = intersect point with Face boundaries
+                                                                                         //             before doing loop-containment tests.
+                                                                                         //      FALSE= skip intersections go straight to
+                                                                                         //             loop-containment tests.
+                                                                            sPointClass, // out: Point classification for this point.
+                                                                                         //      oneof SM_PC_UNKNOWN = point outside of Face
+                                                                                         //            SM_PC_FACE    = point in Face
+                                                                                         //            SM_PC_EDGE    = point on Edge boundary of Face
+                                                                                         //            SM_PC_VERTEX  = point on Vertex boundary of Face
+                                                                            NULL,        // in : Optional Guess UV for Point Drop, NULL to ignore, default:[NULL]
+                                                                            TRUE ) )       // in : TRUE = classify against outer loop only, FALSE = all loops, default:[FALSE]
+                              { // try again with larger tolerance
+                                  if(pTgtFace->Point3DClassify( sTestPoint, dPointTol*100.0, FALSE, sPointClass, NULL, TRUE ) != SM_SUCCESS )
+                                  {
+                                      // give up - moving or not moving is a 50/50 chance here - force the move
+                                      sPointClass.SetClassObject( bClassifyToFace ? SM_PC_UNKNOWN : SM_PC_FACE, NULL) ;
+                                  }
+                              }
 
-                  // report any case where added edge isn't on the boundary - that would be a case we haven't 
-                  // expected.
-                  SmSurface * pSurface = pFace->GetSurface();
-                  SmExtent2d  sUVDomain = pSurface->GetNaturalUVDomain();
+                              // Arrive here when innerLoop is in both TgtFace and OtherFace OuterLoops
+                              // if OtherFace-OuterLoop is also in TgtFaceOuterLoop
+                              if(sPointClass.GetPointClass() != SM_PC_UNKNOWN ) // OtherFace OuterLoop inside TgtFaceOuterLoop
+                              {
+                                  // move the InnerLoop
+                                  bNeedMove = TRUE;
+                              } // end OtherFace nests inside TgtFace check
+                          } // innerLoop is also in OtherFace check
+                      } // end need to check for nesting branch
+                  } // end bClassifyTOFace && PointClass.GetPointClass() != SM_PC_UNKNOWN branch
+
+                  else if(( bClassifyToFace == FALSE )                        // adding a MissingSeam
+                            && ( sPointClass.GetPointClass() != SM_PC_UNKNOWN ) )  // TestPoint is inside TgtFace (TgtFace=pNewF)
+                  {
+                      // move the Loop
+                      bNeedMove = TRUE;
+                  }
+                  else if(( bClassifyToFace == FALSE )                        // adding a MissingSeam
+                            && ( sPointClass.GetPointClass() == SM_PC_UNKNOWN ) )  // TestPoint is outside TgtFace (TgtFace=pNewF)
+                  {
+                      // This is the problem case - a seam is missing so we can't classify test points against
+                      // OldFace in case OldFace continues to have bits and pieces of its seam missing.
+
+                      // don't move the Loop
+                      bNeedMove = FALSE;
+
+                      // don't expect this case to occur - because when seam is missing we expect to be adding
+                      //  missing seam intervals.  In which case nesting should not be a problem.  If that's
+                      // not true then we need a new idea -
+                      //   maybe force a classification with a specified sample line.
+                      //  A sample line that is known to run from TestPoint to a point on the Outerloop.
+                      //  Then that intersection has to be tested for for direction to see if its coming
+                      //  from the inside or the outside.
+                      //  For now - just put in an assert that asks for more programming if the case ever comes up.
+
+                      // report any case where added edge isn't on the boundary - that would be a case we haven't
+                      // expected.
+                      SmSurface * pSurface = pFace->GetSurface();
+                      SmExtent2d  sUVDomain = pSurface->GetNaturalUVDomain();
 
 
 #ifdef SM_DEBUG_CODE
-                  // draw TestPoint(red), LoopBeingClassified(blue), pNewF(green)
-                  if(bDebugMe )
-                  {
-                      ULONG di;
-                      SmLoopuse *pLUT1, *pLUT2;
-                      pLoop->GetLoopuses( pLUT1, pLUT2) ;
+                      // draw TestPoint(red), LoopBeingClassified(blue), pNewF(green)
+                      if(bDebugMe )
+                      {
+                          ULONG di;
+                          SmLoopuse *pLUT1, *pLUT2;
+                          pLoop->GetLoopuses( pLUT1, pLUT2) ;
 
-                      smgfx_Erase();
-                      smgfx_SetLook( 1, 2, 0, 0, 1) ; this->Draw( TRUE) ; sm_GraphicsLoop();
-                      smgfx_SetLook( 3, 4, 1, 0, 0) ; sTestPoint.Draw(); sm_GraphicsLoop();
-                      smgfx_SetLook( 2, 3, 0, 1, 0) ; pLUT1->Draw(); sm_GraphicsLoop();
-                      smgfx_SetLook( 2, 3, 1, .5, 0) ; for ( di = 0; di < sFaceLoops.GetSize(); di++ )
-                      { if(sFaceLoops[di] != pLoop ) { sFaceLoops[di]->GetLoopuses( pLUT1, pLUT2) ; pLUT1->Draw(); sm_GraphicsLoop(); } }
-                      smgfx_SetLook( 4, 5, 0, 1, 1) ; pNewF->Draw(); sm_GraphicsLoop();
-                      smgfx_SetLook( 5, 6, 1, 0, 1) ; pFace->Draw(); sm_GraphicsLoop();
-                      sm_GraphicsLoop();
-                  }
+                          smgfx_Erase();
+                          smgfx_SetLook( 1, 2, 0, 0, 1) ; this->Draw( TRUE) ; sm_GraphicsLoop();
+                          smgfx_SetLook( 3, 4, 1, 0, 0) ; sTestPoint.Draw(); sm_GraphicsLoop();
+                          smgfx_SetLook( 2, 3, 0, 1, 0) ; pLUT1->Draw(); sm_GraphicsLoop();
+                          smgfx_SetLook( 2, 3, 1, .5, 0) ; for ( di = 0; di < sFaceLoops.GetSize(); di++ )
+                          { if(sFaceLoops[di] != pLoop ) { sFaceLoops[di]->GetLoopuses( pLUT1, pLUT2) ; pLUT1->Draw(); sm_GraphicsLoop(); } }
+                          smgfx_SetLook( 4, 5, 0, 1, 1) ; pNewF->Draw(); sm_GraphicsLoop();
+                          smgfx_SetLook( 5, 6, 1, 0, 1) ; pFace->Draw(); sm_GraphicsLoop();
+                          sm_GraphicsLoop();
+                      }
 
-                  // expect pNewE->pNewEdgeuse->pUVTrimCurve to be on pSurface->Boundary
-                  SmBoolean        bCurveOnBoundary = TRUE;  
-                  SmEdgeuse* pEdgeuse = pNewE->GetEdgeuseOfFace( pFace) ;
-                  if(pEdgeuse != NULL) pEdgeuse->GetOrCreateUVTrimCurve( pUVTrimCurve) ;
+                      // expect pNewE->pNewEdgeuse->pUVTrimCurve to be on pSurface->Boundary
+                      SmBoolean        bCurveOnBoundary = TRUE;
+                      SmEdgeuse* pEdgeuse = pNewE->GetEdgeuseOfFace( pFace) ;
+                      if(pEdgeuse != NULL) pEdgeuse->GetOrCreateUVTrimCurve( pUVTrimCurve) ;
 
-                  if(pUVTrimCurve != NULL )
-                  {
-                      bCurveOnBoundary = pSurface->IsOnUVBoundary( sUVDomain,
-                                                                   *pUVTrimCurve,
-                                                                   0, NULL) ;
-                  }
+                      if(pUVTrimCurve != NULL )
+                      {
+                          bCurveOnBoundary = pSurface->IsOnUVBoundary( sUVDomain,
+                                                                       *pUVTrimCurve,
+                                                                       0, NULL) ;
+                      }
 
-                  // Fire a warning unless we know this case is okay
-                  SM_ASSERT_MSG( bCurveOnBoundary == TRUE,
-                                 _T( "SmBrep::MakeEdgeInFaceWithVU() - found a case of an innerLoop that might be nested that was not expected. Review for extensions." )) ;
+                      // Fire a warning unless we know this case is okay
+                      SM_ASSERT_MSG( bCurveOnBoundary == TRUE,
+                                     _T( "SmBrep::MakeEdgeInFaceWithVU() - found a case of an innerLoop that might be nested that was not expected. Review for extensions." )) ;
 #endif // SM_DEBUG_CODE
 
-              } // end (bClassifyToFace == FALSE) && (sPointClass.GetPointClass() == SM_PC_UNKNOWN) branch
+                  } // end (bClassifyToFace == FALSE) && (sPointClass.GetPointClass() == SM_PC_UNKNOWN) branch
 
 #ifdef SM_DEBUG_CODE
-              // obsolete code that did not consider having nested loops - replaced by the acre of cases above
-              if(bObsoleteInnerFaceSort )
-              {
-                  if(bNeedMoveObsolete != bNeedMove )
+                  // obsolete code that did not consider having nested loops - replaced by the acre of cases above
+                  if(bObsoleteInnerFaceSort )
                   {
-                      SM_DBG_MSG( bObsoleteInnerFaceSort != bNeedMove,
-                                  _T( "SmBrep::MakeEdgeInFaceWithUV() The InnerLoopMove logic should be reviewed here" )) ;
+                      if(bNeedMoveObsolete != bNeedMove )
+                      {
+                          SM_DBG_MSG( bObsoleteInnerFaceSort != bNeedMove,
+                                      _T( "SmBrep::MakeEdgeInFaceWithUV() The InnerLoopMove logic should be reviewed here" )) ;
+                      }
                   }
-              }
 #endif // SM_DEBUG_COD
-          }
-          // When the InnerLoop is out of pFace->OuterLoop or in pNewF->OuterLoop
-          if(bNeedMove)
-            {
-              // move InnerLoop from pFace to pNewF
-              pFace->Notify(SM_NO_PRE_EDIT, pFace, this, NULL);
-              pNewF->Notify(SM_NO_PRE_EDIT, pNewF, this, NULL);
-              pFace->RemoveLoop(pLoop);
-              pNewF->InsertLoop(pLoop);
+              }
+              // When the InnerLoop is out of pFace->OuterLoop or in pNewF->OuterLoop
+              if(bNeedMove)
+                {
+                  // move InnerLoop from pFace to pNewF
+                  pFace->Notify(SM_NO_PRE_EDIT, pFace, this, NULL);
+                  pNewF->Notify(SM_NO_PRE_EDIT, pNewF, this, NULL);
+                  pFace->RemoveLoop(pLoop);
+                  pNewF->InsertLoop(pLoop);
 
-              // regen sFaceLoops - Face-LoopList changed - redo all the remaining inner loop classifications
-              pFace->GetLoops(sFaceLoops) ; // refresh sFaceLoops - should have 1 fewer loops
-              i = 0 ;                       // reset iterator to review all sFaceLoops (again) since order is not guaranteed
-            }
-        } // end iter every pFace->InnerLoop moving nested loops to pNewF as needed
+                  // regen sFaceLoops - Face-LoopList changed - redo all the remaining inner loop classifications
+                  pFace->GetLoops(sFaceLoops) ; // refresh sFaceLoops - should have 1 fewer loops
+                  i = 0 ;                       // reset iterator to review all sFaceLoops (again) since order is not guaranteed
+                }
+            } // end iter every pFace->InnerLoop moving nested loops to pNewF as needed
+        } // end separating cut
 
       // always create a new loop
       // usually create a new face except for special cases
@@ -15653,6 +15990,23 @@ SmStatus SmBrep::MakeFaceWithCurvesUVHeal
   return SM_SUCCESS;
 }
 
+// Deletes the curves of an array that nothing owns (trims not yet in an edge) and nulls their entries.
+// An edge that adopted a curve keeps it, even if the edge's construction then failed.
+class SmFreeCurvesDelete
+{
+  SmTArray<SmCurve*> * m_pArray;
+public:
+  explicit SmFreeCurvesDelete(SmTArray<SmCurve*> * pArray) : m_pArray(pArray) {}
+  ~SmFreeCurvesDelete()
+    { if (!m_pArray) return;
+      for (ULONG ii = 0; ii < m_pArray->GetSize(); ii++)
+        { SmCurve * pCurve = (*m_pArray)[ii];
+          if (pCurve && pCurve->GetOwner() == NULL) { delete pCurve; m_pArray->SetAt(ii, NULL); }
+        }
+    }
+  void Clear() { m_pArray = NULL; }
+};
+
 /*******************************************************************//**
 PURPOSE: Make a face given a surface and a set of bounding
             curves and single loop points.
@@ -15719,6 +16073,12 @@ SmStatus SmBrep::MakeFaceWithCurves
   rpNewShell    = NULL;
   rpNewFace     = NULL;
 
+  // All trims are consumed (note 1), also on an early error: guard them before any check
+  SmTArray<SmCurve*>   sTmpCurves  ; // 3D curves lifted from the UV curves
+  SmTArray<SmCurve*> * p3DCurves   =  cpOpt3DCurves ? SM_CONST_CAST(SmTArray<SmCurve*>*,cpOpt3DCurves) : &sTmpCurves ;
+  SmFreeCurvesDelete sCleanFreeCurves(p3DCurves);
+  SmObjsDelete<SmBSplineCurve*> sCleanUVCurves(cpOptUVCurves); // We promised to delete these, but with updates they are used directly anymore. So clean them when done.
+
   // bad input - both 3D and UV Curves are NULL
   if(   (cpOpt3DCurves == NULL)
      && (cpOptUVCurves == NULL))
@@ -15743,8 +16103,6 @@ SmStatus SmBrep::MakeFaceWithCurves
   // locals
   ULONG ii, jj ;
   ULONG                lCurveTotal = 0 ; // accumulated Edge count of all loops already processed - gives offset into Curve arrays for current Loop target of ii Loop iteration.
-  SmTArray<SmCurve*>   sTmpCurves  ;
-  SmTArray<SmCurve*> * p3DCurves   =  cpOpt3DCurves ? SM_CONST_CAST(SmTArray<SmCurve*>*,cpOpt3DCurves) : &sTmpCurves ;
   SM_OBJ_ARRAY(sCurveLoops, ULONG, 64) ; // SmTArray<ULONG>
   sCurveLoops.SetSize(crCurveLoops.GetSize());
   SmTArray<SmVertex*> sVertices;
@@ -15752,7 +16110,6 @@ SmStatus SmBrep::MakeFaceWithCurves
                                      // (culled of degenerate edges and may contain same edge multiple times
                                      //  for loops that contain coincident edgeuses)
   SmTArray<ULONG>     sEdgeOrients;  // associated edgeuse orientations
-  SmObjsDelete<SmBSplineCurve*> sCleanUVCurves(cpOptUVCurves); // We promised to delete these, but with updates they are used directly anymore. So clean them when done.
 
   // tolerance
   SmZoneTol3d sZoneTol3d = SmTol::GetZoneTol3d(this) ;
@@ -16732,6 +17089,7 @@ SmBoolean bDebugCheckSurface = FALSE;
 #endif // SM_DEBUG_CODE
 
   // all done
+  sCleanFreeCurves.Clear(); // on success every trim is in an edge or deleted; leave the array as it is
   return SM_SUCCESS;
 
 } // end SmBrep::MakeFaceWithCurves
@@ -19198,6 +19556,11 @@ SmStatus SmBrep::MakeVertexLoop
 
 } // end SmBrep::MakeVertexLoop
 
+// fail when an index read from Brep data is outside the array it refers to
+#define SM_CHECK_INDEX(lIndex,rArray)  SER_MSG((ULONG)(lIndex) < (rArray).GetSize() ? SM_SUCCESS : SM_ERR_INVALID_INPUT, _T("Brep data holds an index out of range."))
+// fail when Brep data links to an entity that was never built
+#define SM_CHECK_LINK(pObj)  SER_MSG((pObj) != NULL ? SM_SUCCESS : SM_ERR_INVALID_INPUT, _T("Brep data links to an entity that is not built."))
+
 /*******************************************************************//**
 PURPOSE: Add attributes specified by index to target object
 
@@ -19217,6 +19580,7 @@ static SmStatus sm_AddAttributes
       {
         // get index
         ULONG lIndex = sIndexedAttributes[i];
+        SM_CHECK_INDEX(lIndex, rAttributes);
 
         // get attribute
         SmAttribute *pAttr = rAttributes[lIndex];
@@ -19445,6 +19809,12 @@ static ULONG lFileCount = 0;
 //        lColorIndex ++;
 //        lColorIndex = lColorIndex % 5;
 //    }
+  // reject unknown edgeuse types before building anything: the type decides which indices are used
+  for (ULONG ii=0; ii<pBrepData->m_vEdgeuses.GetSize(); ii++)
+    {
+      SER_MSG(pBrepData->m_vEdgeuses[ii].m_lEUType <= 3 ? SM_SUCCESS : SM_ERR_INVALID_INPUT, _T("Brep data holds an unknown edgeuse type."));
+    }
+
   // First pass of copying
   // 1) Allocate new objects and associate with old ones through map
   // 2) Set up as many of pointer/hierarchial relationships as possible
@@ -19573,6 +19943,7 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
         // for every shell
         for (ULONG jj=0; jj<rR.m_lNumShells; jj++)
           {
+            SM_CHECK_INDEX(rR.m_lStartShell+jj, pBrepData->m_vShells);
             SmShellData & rS = pBrepData->m_vShells[rR.m_lStartShell+jj];
 
             // allocate SmShell - attach attributes and set Object values
@@ -19590,7 +19961,7 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
             sNewShellCleanup.Clear();
             rS.m_pShell1 = pNewS;
             rS.m_pShell2 = NULL;
-            if(rS.m_lShellType > 2) SER(SM_ERR);
+            if(rS.m_lShellType > 2) SER(SM_ERR_INVALID_INPUT);
             pNewS->m_tShellType =   (rS.m_lShellType == 0) ? SmFaceuse_TYPE
                                   : (rS.m_lShellType == 1) ? SmEdgeuse_TYPE
                                   : (rS.m_lShellType == 2) ? SmVertexuse_TYPE
@@ -19653,6 +20024,7 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
         rF.m_pFace = pNewF;
 
         // Set Face data
+        SM_CHECK_INDEX(rF.m_lSurface, pBrepData->m_vSurfaces);
         SmSurface *pFaceSurf = pBrepData->m_vSurfaces[rF.m_lSurface];
         if (pFaceSurf->GetOwner() == NULL)
           {
@@ -19763,6 +20135,7 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
         // loops
         for (ULONG jj=0; jj<rF.m_lNumLoops; jj++)
           {
+            SM_CHECK_INDEX(rF.m_lStartLoop+jj, pBrepData->m_vLoops);
             SmLoopData & rL = pBrepData->m_vLoops[rF.m_lStartLoop+jj];
 
             // Now allocate new loop and loopuses
@@ -19804,6 +20177,7 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
             pNewLU2->m_tLoopuseType = SmEdgeuse_TYPE;
             if (rL.m_lNumEU == 1)
               {
+                SM_CHECK_INDEX(rL.m_lStartEU, pBrepData->m_vEdgeuses);
                 SmEUData & rEU = pBrepData->m_vEdgeuses[rL.m_lStartEU];
                 if (rEU.m_lEUType == 1)
                   { // Vertex type
@@ -19816,6 +20190,7 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
               {
                 pNewLU1->m_tLoopuseType   = SmVertexuse_TYPE;
                 pNewLU2->m_tLoopuseType   = SmVertexuse_TYPE;
+                SM_CHECK_INDEX(rL.m_lVertex, pBrepData->m_vVertices);
                 SmVertex *pV              = pBrepData->m_vVertices[rL.m_lVertex].m_pVertex;
                 SmVertexuse *pNewVU1      = new (this) SmVertexuse(); NER(pNewVU1);
                 SmPendingTopologyDelete sNewVU1Cleanup(pNewVU1);
@@ -19851,6 +20226,7 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
         pNewE->SetUserPtr1(rE.m_pUserPtr1);
 
         // Set Edge data
+        SM_CHECK_INDEX(rE.m_lCurve, pBrepData->m_v3DCurves);
         SmCurve * pEdgeCrv = pBrepData->m_v3DCurves[rE.m_lCurve] ;
         // SmBSplineCurve * pEdgeCrv = SM_CAST_PTR(SmBSplineCurve,pBrepData->m_v3DCurves[rE.m_lCurve]);
 
@@ -19986,12 +20362,13 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
 
         if (rEU.m_lEUType == 1)            // vertex
           { // Corresponds to a Single Vertex Loop
+            SM_CHECK_INDEX(rEU.m_lVertex, pBrepData->m_vVertices);
             SmVertex *pV = pBrepData->m_vVertices[rEU.m_lVertex].m_pVertex;
             SM_ASSERT(pV->m_lListSize == 2);
             SmVertexuse *pNewVU = SM_CAST_PTR(SmVertexuse,pV->m_pList);
-            NER(pNewVU);
+            SM_CHECK_LINK(pNewVU);
             SmVertexuse *pNewVU2 = SM_CAST_PTR(SmVertexuse,pNewVU->m_pNext);
-            NER(pNewVU2);
+            SM_CHECK_LINK(pNewVU2);
             rEU.m_pVertexuse1 = pNewVU;
             rEU.m_pVertexuse2 = pNewVU2;
           } // end add edgeuse to single vertex branch
@@ -20018,9 +20395,12 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
               //      after signaling an error to allow the write to continue.
               //     TO DO: we need to find the sequence that put the m_lEdge == SM_NO_OBJECT
               //            into the smb file and treat that sequence as a bug.
+            SM_CHECK_INDEX(rEU.m_lEdge, pBrepData->m_vEdges);
             SmEdgeData  & rE           = pBrepData->m_vEdges[rEU.m_lEdge];
             SmEdge      * pNewE        = rE.m_pEdge;
+            SM_CHECK_INDEX(rE.m_lStartVertex, pBrepData->m_vVertices);
             SmVertex    * pStartVertex = pBrepData->m_vVertices[rE.m_lStartVertex].m_pVertex;
+            SM_CHECK_INDEX(rE.m_lEndVertex, pBrepData->m_vVertices);
             SmVertex    * pEndVertex   = pBrepData->m_vVertices[rE.m_lEndVertex].m_pVertex;
 
             // next connect NewVertices to NewEdge with Vertex/Vertexuse/Edgeuse/Edge sequences
@@ -20114,6 +20494,7 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
             // Take care of WireEdge and Edge upward pointers
             if (rEU.m_lEUType == 2) // WireEdge
               { // WireEdge Edgeuse
+                SM_CHECK_INDEX(rEU.m_lShell, pBrepData->m_vShells);
                 SmShell *pS             = pBrepData->m_vShells[rEU.m_lShell].m_pShell1;
                 pNewEU1->m_tEdgeuseType = SmShell_TYPE;
                 pNewEU2->m_tEdgeuseType = SmShell_TYPE;
@@ -20122,7 +20503,9 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
               } // end Wire Edge Edgeuse branch
             else // rEU.m_lEUType == 0 // LoopEdge
               { // Loop Edgeuse
+                SM_CHECK_INDEX(rEU.m_lLoop, pBrepData->m_vLoops);
                 SmLoop *pL              = pBrepData->m_vLoops[rEU.m_lLoop].m_pLoop;
+                SM_CHECK_LINK(pL);
                 pNewEU1->m_tEdgeuseType = SmLoopuse_TYPE;
                 pNewEU2->m_tEdgeuseType = SmLoopuse_TYPE;
                 pNewEU1->m_pSorLU       = pL->m_pLU;
@@ -20131,6 +20514,7 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
                 // Put trim curve on EU1 if it is present
                 if (rEU.m_lUVCurve < 999999)
                   {
+                    SM_CHECK_INDEX(rEU.m_lUVCurve, pBrepData->m_vUVCurves);
                     SmCurve *pUVCurve = pBrepData->m_vUVCurves[rEU.m_lUVCurve];
                     SmCurve *pNewUV   = NULL;
                     SmObjDelete sNewUVCurveCleanup;
@@ -20245,26 +20629,32 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
           {
             SmEdgeuse *pNextEU;
             long lIndex = rEU.m_lNextEU;
-            if (lIndex < 0) { lIndex = - lIndex;
-                              lIndex --;
+            if (lIndex < 0) { lIndex = -(lIndex + 1);
+                              SM_CHECK_INDEX(lIndex, pBrepData->m_vEdgeuses);
                               pNextEU = pBrepData->m_vEdgeuses[lIndex].m_pEdgeuse2;
                             }
-            else            { pNextEU = pBrepData->m_vEdgeuses[lIndex].m_pEdgeuse1;
+            else            { SM_CHECK_INDEX(lIndex, pBrepData->m_vEdgeuses);
+                              pNextEU = pBrepData->m_vEdgeuses[lIndex].m_pEdgeuse1;
                             }
 
             SM_ASSERT (pNextEU != NULL); // RCLxx trouble
-            rEU.m_pEdgeuse1->m_pNext = pNextEU;
-            pNextEU->m_pLast         = rEU.m_pEdgeuse1;
+            SM_CHECK_LINK(pNextEU);
 
             SmEdgeuse *pMateNextEU;
             lIndex = rEU.m_lMateNextEU;
-            if (lIndex < 0) { lIndex = - lIndex;
-                              lIndex --;
+            if (lIndex < 0) { lIndex = -(lIndex + 1);
+                              SM_CHECK_INDEX(lIndex, pBrepData->m_vEdgeuses);
                               pMateNextEU = pBrepData->m_vEdgeuses[lIndex].m_pEdgeuse2;
                             }
-            else            { pMateNextEU = pBrepData->m_vEdgeuses[lIndex].m_pEdgeuse1;
+            else            { SM_CHECK_INDEX(lIndex, pBrepData->m_vEdgeuses);
+                              pMateNextEU = pBrepData->m_vEdgeuses[lIndex].m_pEdgeuse1;
                             }
 
+            SM_CHECK_LINK(pMateNextEU);
+
+            // link only after both lookups pass, so a bad index leaves no half-made link
+            rEU.m_pEdgeuse1->m_pNext = pNextEU;
+            pNextEU->m_pLast         = rEU.m_pEdgeuse1;
             rEU.m_pEdgeuse2->m_pNext = pMateNextEU;
             pMateNextEU->m_pLast = rEU.m_pEdgeuse2;
           } // end !pBrepData->m_bManifold check
@@ -20306,6 +20696,7 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
                 // Create a single vertex shell by adding
                 // a single vertexuse and connecting it to
                 // the shell.
+                SM_CHECK_INDEX(rShellData.m_lVertex, pBrepData->m_vVertices);
                 SmVertex * pVertex = pBrepData->m_vVertices[rShellData.m_lVertex].m_pVertex;
                 // Make a new vertexuse
                 SmVertexuse * pNewVU     = new (this) SmVertexuse(); NER(pNewVU);
@@ -20328,6 +20719,7 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
                 // Note that sometime later we need to do a
                 // traversal to collect all of the edgeuses and
                 // point them off to the shell.
+                SM_CHECK_INDEX(rShellData.m_lEdge, pBrepData->m_vEdges);
                 SmEdge    * pWireEdge = pBrepData->m_vEdges[rShellData.m_lEdge].m_pEdge;
                 SmEdgeuse * pEU       = pWireEdge->GetPrimaryEdgeuse();
                 pShell->m_pList       = pEU ;
@@ -20339,7 +20731,9 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
                 // Now handle case where Shell is a list of faceuses
                 for (ULONG kk=0; kk<rShellData.m_lNumFaceuses; kk++)
                   {
+                    SM_CHECK_INDEX(rShellData.m_lFaceuseStart + kk, pBrepData->m_vFaceuses);
                     SmFaceuseData & rFaceuseData = pBrepData->m_vFaceuses[ rShellData.m_lFaceuseStart + kk ];
+                    SM_CHECK_INDEX(rFaceuseData.m_lFace, pBrepData->m_vFaces);
                     SmFace        * pFace        = pBrepData->m_vFaces[rFaceuseData.m_lFace].m_pFace;
                     SmFaceuse     * pFU1         = pFace->m_pFU;       // Same oriented faceuse
                     SmFaceuse     * pFU2         = pFU1->m_pFUMate; // Opposite oriented faceuse
@@ -20351,25 +20745,16 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
                         pFU2              = pFUTmp;
                       }
 
-                    if (rFaceuseData.m_bOrientation)
-                      {
-                        SER(pShell->PostInsert(pFU1));
-                        SER(sm_AddAttributes(pFU1,rFaceuseData.m_sAttributes,rAllAttributes));
-                        pFU1->SetAllFlags(rFaceuseData.m_lFlags);
-                        pFU1->SetUserIndex1(rFaceuseData.m_lUserIndex1);
-                        pFU1->SetUserIndex2(rFaceuseData.m_lUserIndex2);
-                        pFU1->SetUserPtr1(rFaceuseData.m_pUserPtr1);
-                      }
-                    else
-                      {
-                        SER(pShell->PostInsert(pFU2));
-                        SER(sm_AddAttributes(pFU2,rFaceuseData.m_sAttributes,rAllAttributes));
-                        pFU2->SetAllFlags(rFaceuseData.m_lFlags);
-                        pFU2->SetUserIndex1(rFaceuseData.m_lUserIndex1);
-                        pFU2->SetUserIndex2(rFaceuseData.m_lUserIndex2);
-                        pFU2->SetUserPtr1(rFaceuseData.m_pUserPtr1);
-                        // Might need to do something here to flip the face??
-                      }
+                    SER_MSG(rFaceuseData.m_bOrientation == TRUE || rFaceuseData.m_bOrientation == FALSE ? SM_SUCCESS : SM_ERR_INVALID_INPUT, _T("Brep data holds an unknown faceuse orientation."));
+                    SmFaceuse * pFU = rFaceuseData.m_bOrientation ? pFU1 : pFU2;
+                    // a second record for the same faceuse would corrupt the shell's list
+                    SER_MSG(pFU->m_pListOwner == NULL ? SM_SUCCESS : SM_ERR_INVALID_INPUT, _T("Brep data uses a faceuse twice."));
+                    SER(pShell->PostInsert(pFU));
+                    SER(sm_AddAttributes(pFU,rFaceuseData.m_sAttributes,rAllAttributes));
+                    pFU->SetAllFlags(rFaceuseData.m_lFlags);
+                    pFU->SetUserIndex1(rFaceuseData.m_lUserIndex1);
+                    pFU->SetUserIndex2(rFaceuseData.m_lUserIndex2);
+                    pFU->SetUserPtr1(rFaceuseData.m_pUserPtr1);
 
                   } // end iter every shell->Faceuse
               } // end Shell is FaceuseShell branch
@@ -20391,6 +20776,7 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
 
         while (lPrevIndex > -1)
           {
+            SM_CHECK_INDEX(lPrevIndex, pBrepData->m_vEdgeuses);
             SmEUData & rLast = pBrepData->m_vEdgeuses[lPrevIndex];
             lPrevIndex --;
             if (rLast.m_lEUType != 3 && rLast.m_pEdgeuse1 != NULL)
@@ -20403,13 +20789,14 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
 
         if (pEU1Last == NULL)
           {
-            SER(SM_ERR); // Big problems here
+            SER(SM_ERR_INVALID_INPUT); // Big problems here
           }
 
         // for every Edgeuse
         SmBoolean bFirst = TRUE;
         for (ULONG jj=0; jj<rL.m_lNumEU; jj++)
           {
+            SM_CHECK_INDEX(rL.m_lStartEU + jj, pBrepData->m_vEdgeuses);
             SmEUData & rEU = pBrepData->m_vEdgeuses[ rL.m_lStartEU + jj ];
             SM_ASSERT (rEU.m_lEdge < SM_NO_OBJECT); // RCLxx problem here
             if(rEU.m_lEdge >= SM_NO_OBJECT )
@@ -20433,9 +20820,13 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
               }
 
             if (rEU.m_lEUType == 3) { continue; }
+            // only a loop edgeuse has a loopuse to link
+            SER_MSG(rEU.m_lEUType == 0 ? SM_SUCCESS : SM_ERR_INVALID_INPUT, _T("Brep data holds a loop with a non-loop edgeuse."));
 
             SmEdgeuse *pEU1Curr = rEU.m_pEdgeuse1;
             SmEdgeuse *pEU2Curr = rEU.m_pEdgeuse2;
+            SM_CHECK_LINK(pEU1Curr);
+            SM_CHECK_LINK(pEU2Curr);
             if (bFirst)
               {
                 bFirst          = FALSE;
@@ -20492,8 +20883,8 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
         long lIndex = rE.m_lPrimEU;
         if (lIndex < 0)
           {
-            lIndex = - lIndex;
-            lIndex --;
+            lIndex = -(lIndex + 1);
+            SM_CHECK_INDEX(lIndex, pBrepData->m_vEdgeuses);
             pPrimEU = pBrepData->m_vEdgeuses[lIndex].m_pEdgeuse2;
           }
         else if((ULONG)lIndex < lNumEdgeuses )
@@ -20659,6 +21050,9 @@ else  // branch to translate a non-manifold part or a SmBrepData object created
 
 } // end SmBrep::MakeTopologyFromData
 
+#undef SM_CHECK_INDEX
+#undef SM_CHECK_LINK
+
 /*******************************************************************//**
 PURPOSE: A MakeTopologyFromData helper method that heals database
          problems known to be common upon read.  
@@ -20716,8 +21110,6 @@ SmStatus SmBrep::HealBrep
                                                //                                                                                                                  <br>
                                                //      SM_HO_FIX_DEGEN_EDGES,                    // Ran All Healer Steps thru SmHealData::Fix_DegenEdges()         <br>
                                                //                                                                                                                  <br>
-                                               //      SM_HO_CACHE_COIN_EDGES,        /* TODO */ // Ran All Healer Steps thru SmHealData::Cache_CoinEdges()        <br>
-                                               //      SM_HO_FIX_COIN_EDGES,          /* TODO */ // Ran All Healer Steps thru SmHealData::Fix_CoinEdges()          <br>
                                                //                                                                                                                  <br>
                                                //      SM_HO_CACHE_MISSED_EDGEXSECTS, /* TODO */ // Ran All Healer Steps thru SmHealData::Cache_MissedEdgeXSects() <br>
                                                //      SM_HO_FIX_MISSED_EDGEXSECTS,   /* TODO */ // Ran All Healer Steps thru SmHealData::Fix_MissedEdgeXSects()   <br>
@@ -20732,6 +21124,9 @@ SmStatus SmBrep::HealBrep
                                                //      SM_HO_FIX_BADSHEETS,                      // Ran All Healer Steps thru SmHealData::Fix_BadSheets()          <br>
                                                //                                                                                                                  <br>
                                                //      SM_HO_CACHE_FACEPROPS_3,                  // Ran All Healer Steps thru SmHealData::Cache_FaceProps_Stage3() <br>
+                                               //      SM_HO_CACHE_COIN_EDGES,                   // Ran All Healer Steps thru SmHealData::Cache_CoinEdges()        <br>
+                                               //      SM_HO_FIX_COIN_EDGES,                     // Ran All Healer Steps thru SmHealData::Fix_CoinEdges()          <br>
+                                               //      SM_HO_CACHE_FACEPROPS_4,                  // Ran All Healer Steps thru SmHealData::Cache_FaceProps_Stage4() <br>
                                                //                                                                                                                  <br>
                                                //      SM_HO_FIX_SPLITFACE_ATSEAMS,              // Ran All Healer Steps thru SmHealData::Fix_SplitFaceAtSeams()   <br>
                                                //      SM_HO_FIX_BADLOOPS,                       // Ran All Healer Steps thru SmHealData::Fix_BadLoops()           <br>
@@ -21398,7 +21793,14 @@ SmBoolean bDebugMe = FALSE;
     {
       // copy curve
       SmCurve *pNew3DCurve;
-      SER(p3DCurve->Copy(*this->GetContext(),pNew3DCurve));  NER(pNew3DCurve);
+      {
+        // pNewE2 and pNewV are not linked yet, so unlike later errors ([B361]) they can be freed here
+        SmObjDelete sClean1(pNewE2);
+        SmObjDelete sClean2(pNewV);
+        SER(p3DCurve->Copy(*this->GetContext(),pNew3DCurve));  NER(pNew3DCurve);
+        sClean1.Clear();
+        sClean2.Clear();
+      }
 
       // bind each splitEdge to its own curve
       pNewE2->SetCurve(pNew3DCurve, FALSE) ; // FALSE = don't delete preExisting Curve, expect pNewE2->Curve == NULL
@@ -22943,6 +23345,16 @@ SmStatus SmBrep::MergeBrep
       SmFaceuse *pFU1 = pF->m_pFU;
       SmFaceuse *pFU2 = pFU1->m_pFUMate;
 
+      // Copy the surface first, so a failure leaves no unlinked face to leak
+      SmSurface * pFaceSurf = pF->GetSurface();
+      SmSurface * pNewSurface;
+
+      // Analytic recognition is the historical default, but API copies preserve representation.
+      if (bAddAnalytics)
+        { SER(pFaceSurf->CopyAndAddAnalytics(*this->GetContext(), pNewSurface)); }
+      else
+        { SER(pFaceSurf->Copy(*this->GetContext(), pNewSurface)); }
+
       // Allocate new face and faceuses
       SmFace    *pNewF = new (this) SmFace();
       SmFaceuse *pNewFU1 = new (this) SmFaceuse();
@@ -22954,14 +23366,6 @@ SmStatus SmBrep::MergeBrep
       sm_SetObjectMap( pFU2, pNewFU2, sSourceToCopyMap, pOptCopyBrepMap, pOptReverseMap) ;
 
       // Set Copy Face data
-      SmSurface * pFaceSurf = pF->GetSurface();
-      SmSurface * pNewSurface;
-
-      // Analytic recognition is the historical default, but API copies preserve representation.
-      if (bAddAnalytics)
-        { SER(pFaceSurf->CopyAndAddAnalytics(*this->GetContext(), pNewSurface)); }
-      else
-        { SER(pFaceSurf->Copy(*this->GetContext(), pNewSurface)); }
       pNewF->m_bRectangularTrim = pF->m_bRectangularTrim;
       pNewF->m_pSurface = pNewSurface;
       pNewSurface->SetOwner( pNewF) ;
@@ -23549,10 +23953,8 @@ SmBoolean bDebugMe = FALSE;
 
       pFace->Notify(SM_NO_PRE_EDIT, pFace, this, NULL);
 
-      SmSurface *pNewSurface;
-      SmSurface *pTmpSurface;
-      SER(pSurface->CreateMirrorSurface(*pContext,crMirrorPlane,pTmpSurface));
-      SmObjDelete sClean(pTmpSurface);
+      SmSurface *pNewSurface = NULL;
+      SER(pSurface->CreateMirrorSurface(*pContext,crMirrorPlane,pNewSurface));
 
 #ifdef SM_DEBUG_CODE
 SmBoolean bDebugMe2 = FALSE;
@@ -23560,14 +23962,13 @@ SmBoolean bDebugMe2 = FALSE;
         {
           smgfx_Erase();
           smgfx_SetLook( 2,3, 0,0,1) ; pSurface->Draw();    sm_GraphicsLoop();
-          smgfx_SetLook( 2,3, 0,1,0) ; pTmpSurface->Draw(); sm_GraphicsLoop();
+          smgfx_SetLook( 2,3, 0,1,0) ; pNewSurface->Draw(); sm_GraphicsLoop();
           smgfx_SetLook( 1,2, 0,1,1) ; this->Draw();        sm_GraphicsLoop();
           sm_GraphicsLoop();
         }
 #endif // SM_DEBUG_CODE
 
-      // Copy pTmpSurface for new face, when possible as an analytic surface
-      SER( pTmpSurface->CopyAndAddAnalytics( *pContext, pNewSurface ));
+      // Geometry classes preserve their representation; BRep owns replacement and orientation.
       SER( ReplaceSurface( pFace, pNewSurface, FALSE, &sFaces ));
 
       // for every Face using pSurface - remove UVTrimCurves, swap Faceuse shells
@@ -26867,8 +27268,6 @@ SmStatus SmBrep::SqueezeEdge
       // change neighbor CW and CCW pointers to skip this squeeze edge.
       // Convert any loop consisting of just the squeeze edge to a vertexLoop.
 
-      SmNewMarkAndLock sMarkLock( GetContext(), SM_MT_ALLMARKS) ;
-      SmMarkType       eMarkType = sMarkLock.GetMarkType();
       for ( ii=0; ii<lNumEUs; ii++ )
         {
           SmEdgeuse *pEU = sEdgeuses[ii];
@@ -26884,35 +27283,8 @@ SmStatus SmBrep::SqueezeEdge
               pEU->m_pUVTrimCurve = NULL;
             }
 
-          // If the edge is a strut on both ends, we turn it into a Vertex Loop.
-          SmBoolean bStrutStart = FALSE;
-          SmBoolean bStrutEnd   = FALSE;
-
-          // See if squeeze edge is a strut edge in CW direction.
-          SmEdgeuse *pEUCW = pEU->GetCWEdgeuse();
-          if (pEUCW->GetEdge() == pEdgeToSqueeze)
-            {
-              bStrutStart = TRUE;
-              // No: this just sets pEUCW back to pEU, and it's used later.
-              // pEUCW = pEUCW->GetCWEdgeuse();
-              // if (pEUCW->GetEdge() == pEdgeToSqueeze)
-              //   {
-              //     bStrutEnd = TRUE;
-              //   }
-            }
-
-          // See if squeeze edge is a strut edge in CCW direction.
+          SmEdgeuse *pEUCW  = pEU->GetCWEdgeuse();
           SmEdgeuse *pEUCCW = pEU->GetCCWEdgeuse();
-          if (pEUCCW->GetEdge() == pEdgeToSqueeze)
-            {
-              bStrutEnd = TRUE;
-              // No: this just sets pEUCCW back to pEU, and it's used later.
-              // pEUCCW = pEUCCW->GetCCWEdgeuse();
-              // if (pEUCCW->GetEdge() == pEdgeToSqueeze)
-              //   {
-              //     bStrutStart = TRUE;
-              //   }
-            }
 
           // Make sure loop's primary edgeuse is not pEU.
           // If so, move it to a different EU in the same Loop.
@@ -26921,16 +27293,10 @@ SmStatus SmBrep::SqueezeEdge
               pEU->GetLoopuse()->m_pEUorVU = pEUCW;
             }
 
-          // When edgeuse is a strut on both ends (skipping radials) ...
-          // Was previously based on ordering in sEdgeuses
-          // No, don't skip anything, have to do both, or there will be stale pointers
-          // in the Mate Loopuse. [Bug_230221]
-          if(  bStrutStart
-              && bStrutEnd
-           // && !pEU->IsMarked(eMarkType)  // Don't skip anything.
-             )
+          // Earlier occurrences have already been unlinked. Promote each loopuse
+          // once, when removing its last edgeuse, including the mate
+          if (pEUCW == pEU && pEUCCW == pEU)
             {
-              // ... convert loop into a vertex loop.
               SmVertexuse *pVUofLoop = new (this) SmVertexuse();
               pSurvivingVertex->PreInsert(pVUofLoop);
               pVUofLoop->m_pSorLUorEU           = pEU->GetLoopuse();
@@ -26938,10 +27304,6 @@ SmStatus SmBrep::SqueezeEdge
               pEU->GetLoopuse()->m_pEUorVU      = pVUofLoop;
               pEU->GetLoopuse()->m_tLoopuseType = SmVertexuse_TYPE;
             }
-
-          // Mark radials to skip
-          pEU->Mark( eMarkType) ;
-          pEU->GetRadial()->Mark( eMarkType) ;
 
           // Change neighbor edgeuse pointers to skip this squeeze edge.
           pEUCW->m_pCCW = pEUCCW;
@@ -28895,18 +29257,30 @@ SmStatus SmBrep::Transform
           { sm_SwapReflectionShells(*pFace); }
       }
 
-    // Scale Tolerances
-    if(cpOptScale && bScaleTol)
+    // Scale Tolerances - not when every scale is 1 or -1: the model size, and so the tolerances, stay as they are
+    if(   cpOptScale && bScaleTol
+       && !(SmVector3d(smos_Fabs(cpOptScale->x), smos_Fabs(cpOptScale->y), smos_Fabs(cpOptScale->z)) == sIdentityScale))
       {
-        // set ModelSizeEstimate from Vertex BBox size
+        // The model size is that of the whole transformed body. The box of the vertices alone can be
+        // a point (a torus has a single vertex) or much smaller than the body (a flat cylinder).
+        SmExtent3d sBodyBBox ;
+          {
+            // the box of the geometry as it is now, whether or not a box is locked
+            SmTemporaryChangeValue<SmExtent3d *> sUnlock(m_pLockedBoundingBox, NULL) ;
+            // whole body (edges and faces too), not tight, no tolerance expansion
+            SER(CalculateBoundingBox(sBodyBBox, FALSE, FALSE, FALSE)) ;
+          }
+        const double dModelSize = smos_Max(sVertBBox.GetSize().Length(), sBodyBBox.GetSize().Length()) ;
+
+        // set ModelSizeEstimate from the body BBox size
 #ifdef SM_USE_NEWTOL
-        SM_NEWTOL_LINE SmTol::SetModelSizeEstimate(this, sVertBBox.GetSize().Length());
+        SM_NEWTOL_LINE SmTol::SetModelSizeEstimate(this, dModelSize);
 #else // SM_USE_OLDTOL
         // double dOldModelSize                         = m_dThisModelSizeEstimate ;     
         // SM_OLDTOL_LINE SmZoneTol3d sOldBrepZoneTol3d = SmTol::SizeEstimateToZoneTol3d(dOldModelSize) ;
 
-        SmTol::SetModelSizeEstimate(*this, sVertBBox.GetSize().Length()) ;                      // set this->m_dThisModelSizeEstimate and this->m_sThisZoneTol3d
-        SmTol::SetModelSizeEstimate(*(SmContext *)GetContext(), sVertBBox.GetSize().Length()) ; // set this->pContext->m_dThisModelSizeEstimate and this->pContext->m_sThisZoneTol3d
+        SmTol::SetModelSizeEstimate(*this, dModelSize) ;                      // set this->m_dThisModelSizeEstimate and this->m_sThisZoneTol3d
+        SmTol::SetModelSizeEstimate(*(SmContext *)GetContext(), dModelSize) ; // set this->pContext->m_dThisModelSizeEstimate and this->pContext->m_sThisZoneTol3d
 #endif // SM_USE_OLDTOL 
 
 #ifdef SM_DEBUG_CODE
@@ -32000,6 +32374,7 @@ SmStatus SmBrep::ReadFromFile
       if (sErr != SM_SUCCESS)
       {
           SmObjsDelete<SmAttribute*> sCleanup(&sAttributes);
+          delete pBrepData;
           smos_ErrorMessage(sErr, FILE_NAME, LINE_NUMBER, (TCHAR*)0, (TCHAR*)0, FUNC_NAME);
           return (sErr);
       }
@@ -32827,8 +33202,7 @@ SmBoolean bDebugMe = FALSE;
           if (!pSrfBase->IsKindOf(SmBSplineSurface_TYPE))
               continue;
 
-          // allocate new bspline surface
-          SmBSplineSurface * pNewBSS = new (*pContext)SmBSplineSurface;
+          SmBSplineSurface * pNewBSS = NULL;
 
           // offset tolerance should be quite large compared to brep tol
           double dThisApproxTol3d = this->GetTolerance()*10.0;
@@ -32858,7 +33232,7 @@ SmBoolean bDebugMe = FALSE;
           // potentially a big problem, so
           // first extend the new surface in all directions by a small amount
           SmBSplineSurface *pExtBSS;
-          SmSurface        *pExtS = new( *pContext )SmSurface;
+          SmSurface        *pExtS = NULL;
 
           SmExtent3d srfBBox;
           SmExtent2d sUVDomain = pNewBSS->GetNaturalUVDomain();
@@ -37534,6 +37908,7 @@ SmStatus SmBrep::ConvertToPolyBrep
   // get every PolyBrep face
   SmTArray<SmPolyFace*> sPolyFaces;
   pPolyBrep->GetPolyFaces( sPolyFaces) ;
+  pPolyBrep->SetOriginalFaces(sOrigFaces);
   SmFace *pLastCopyF = NULL, *pOrigF = NULL;
 
   // for every PolyBrep face

@@ -66,6 +66,10 @@ SmFilletErrorInfo& SmFilletErrorInfo::operator=
   // get away without this operator (at least for now),
   // but it's safest to do it explicitly.
 
+  // A report copied onto itself must not sprintf a buffer into itself.
+  if ( this == &src )
+    return *this;
+
   m_eErrorCode    = src.m_eErrorCode;
   m_eFilletStatus = src.m_eFilletStatus;
   m_eCornerType   = src.m_eCornerType;
@@ -79,6 +83,9 @@ SmFilletErrorInfo& SmFilletErrorInfo::operator=
 
   m_pFilletSurfaces = src.m_pFilletSurfaces;
   m_pFilletEdges    = src.m_pFilletEdges;
+
+  smos_sprintf( m_cComment,    _T("%s"), src.m_cComment );
+  smos_sprintf( m_cEntityName, _T("%s"), src.m_cEntityName );
 
   return *this;
 
@@ -695,6 +702,40 @@ SmStatus SmFilletExecutive::SetFilletParameters
 } // end SetFilletParameters ( edge numbers, possibly different parameters on each edge )
 
 /*******************************************************************//**
+PURPOSE: Check that every edge in rEdgePtrs is a live edge of pBrep.
+
+NOTES: Otherwise a foreign edge's own Brep is modified before the fillet
+    fails. IsLiveTopologyMember never dereferences the edge, so null and
+    stale handles are safe.
+***********************************************************************/
+SmStatus SmFilletExecutive::CheckEdgesAreInBrep
+ (SmBrep                    * pBrep,      // in :
+  const SmTArray< SmEdge* > & rEdgePtrs)  // in :
+{
+  if ( pBrep == NULL )
+    {
+      GetFilletErrorInfo()->NoteError( SM_FILERR_INVALID_INPUT, _T("SetFilletParameters: Null target Brep.\n") );
+      return SM_ERR_INVALID_INPUT;
+    }
+
+  TCHAR sBuff[SM_TBLOCK_SIZE];
+  for ( ULONG ie = 0; ie < rEdgePtrs.GetSize(); ie++ )
+    {
+      SmEdge* pEdge = rEdgePtrs[ie];
+      if ( ! pBrep->IsLiveTopologyMember( pEdge ) )
+        {
+          smos_sprintf( sBuff, _T("Edge[ %2lu ] == %p: not an edge of the target Brep\n"), ie, pEdge );
+          GetFilletErrorInfo()->NoteError( SM_FILERR_INVALID_INPUT, sBuff );
+          return SM_ERR_INVALID_INPUT;
+        }
+    }
+
+  return SM_SUCCESS;
+
+}  // end SmFilletExecutive::CheckEdgesAreInBrep
+
+
+/*******************************************************************//**
 PURPOSE: High-level call to set up filleting parameters,
     using edge pointers, with the same parameters on each edge.
 
@@ -734,6 +775,9 @@ SmStatus SmFilletExecutive::SetFilletParameters
 
   ULONG lNumFilletedEdges = rEdgePtrs.GetSize();
   if ( lNumFilletedEdges < 1 ) { return SM_SUCCESS; }
+
+  SmStatus eStatus = CheckEdgesAreInBrep( pBrep, rEdgePtrs );
+  if ( eStatus != SM_SUCCESS ) { return eStatus; }
 
   if ( eRadiusType == SM_FS_VARIABLE_RADIUS && pOptVarRadLaw == NULL )
     {
@@ -896,6 +940,9 @@ SmStatus SmFilletExecutive::SetFilletParameters
 
   ULONG lNumFilletedEdges = rEdgePtrs.GetSize();
   if ( lNumFilletedEdges < 1 ) { return SM_SUCCESS; }
+
+  SmStatus eStatus = CheckEdgesAreInBrep( pBrep, rEdgePtrs );
+  if ( eStatus != SM_SUCCESS ) { return eStatus; }
 
   SmBoolean bSingleXSectType   =    (rXSectTypes.GetSize() == 1)                   ? TRUE
                                  :  (rXSectTypes.GetSize() == lNumFilletedEdges)   ? FALSE
@@ -1834,6 +1881,7 @@ NOTES:
 SmStatus SmFilletExecutive::CreateFilletCorners
  (SmFilletErrorInfo * pOptFilletErrorInfo)
 {
+  SmStatus sResult = SM_SUCCESS;
   // for every vertex listed in m_vFilletedVertices array
   ULONG ii, lNumFVs = m_vFilletedVertices.GetSize();
   for (ii=0; ii<lNumFVs; ii++)
@@ -1854,6 +1902,12 @@ SmStatus SmFilletExecutive::CreateFilletCorners
       if (!pCorner)
         {
           SM_DBG_WARN(_T("Error or Unimplemented corner case"));
+          // the map value is still the edgeuse array: don't let it be read as a corner
+          m_vVertexCornerMap.Remove(pVert);
+          delete pSolverEUs;
+          GetFilletErrorInfo()->NoteError(SM_FILERR_VERTEX_PROBLEM,
+                                         _T("No fillet corner supports the selected edges."));
+          sResult = SM_ERR_INVALID_INPUT;
 #ifdef SM_DEBUG_CODE
 SmBoolean bDebugMe = FALSE;
           if (bDebugMe) {
@@ -1876,7 +1930,7 @@ SmBoolean bDebugMe = FALSE;
       *pOptFilletErrorInfo = *( GetFilletErrorInfo() );
     }
 
-  return SM_SUCCESS;
+  return sResult;
 
 } // end SmFilletExecutive::CreateFilletCorners
 

@@ -10,11 +10,14 @@
 #include "BrepSourceData.h"
 #include "BrepStagingBuilder.h"
 #include "BrepTopologyBuilder.h"
+#include "OcctAsciiParser.h" // SurfaceTypeName
 #include "OcctGeometryConvert.h"
 
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace occt
 {
@@ -23,7 +26,7 @@ namespace
 {
 
 // Shift an angular interval by whole 2*pi periods so its max lands in the primary period (0, 2*pi],
-// matching the BrepArray validator's BA_630/BA_631 rules. For 2*pi-periodic parameters (circle/
+// matching the PrelimBrep validator's BA_630/BA_631 rules. For 2*pi-periodic parameters (circle/
 // ellipse, cylinder/cone/sphere/torus U) this is geometrically exact. OCCT can report a nominally
 // full period slightly above or below 2*pi; snap either primary-boundary representation exactly to
 // [0, 2*pi] so strict analytic constructors do not reject it. Non-finite intervals are left untouched.
@@ -102,7 +105,7 @@ pxr::GfVec3d TransformUnitDirection(const pxr::GfMatrix4d& rTransform, const SDi
     return sResult;
 }
 
-// OCCT Ax3 placements may be indirect. BrepArray analytic schemas store only axis + refDirection,
+// OCCT Ax3 placements may be indirect. PrelimBrep analytic schemas store only axis + refDirection,
 // so their Y direction is always reconstructed as axis x refDirection. Record the corresponding
 // UV reflection and whether it reverses the surface's natural orientation.
 SurfaceParameterAdjustment ComputeSurfaceParameterAdjustment(
@@ -1528,6 +1531,106 @@ pxr::GfRange2d ComputeFullPeriodAxialDomainFrom3dBoundary(
     return sDomain;
 }
 
+// Extend rRange with the minimum and maximum of dot(C(t) - rOrigin, rDirection) over [dFirst, dLast].
+// Uniform samples alone miss extremes that fall between them: a long B-spline edge can bulge well
+// past its nearest sample. Sample inside every knot span (a span is one polynomial piece, so a few
+// samples bracket its extremes), then refine each sampled local extreme by golden-section search
+// between its neighbouring samples. Other curve types get 24 uniform samples.
+void AccumulateCurveProjectionRange(
+    const SPreparedCurve3d& rCurve,
+    double dFirst,
+    double dLast,
+    const pxr::GfVec3d& rOrigin,
+    const pxr::GfVec3d& rDirection,
+    pxr::GfRange1d& rRange
+)
+{
+    const auto fValue = [&](double t)
+    {
+        return pxr::GfDot(EvalCurve3dPoint(rCurve, t) - rOrigin, rDirection);
+    };
+
+    if (dLast < dFirst)
+    {
+        std::swap(dFirst, dLast);
+    }
+
+    // Breakpoints: the ends of [dFirst, dLast] and every distinct knot strictly inside it.
+    std::vector<double> vBreaks{ dFirst };
+    int iSamplesPerPiece = 24;
+    if (rCurve.bBSpline)
+    {
+        for (const double dKnot : rCurve.vKnots)
+        {
+            if (dKnot > vBreaks.back() && dKnot < dLast)
+            {
+                vBreaks.push_back(dKnot);
+            }
+        }
+        iSamplesPerPiece = (std::max)(8, 2 * rCurve.iDegree + 2);
+    }
+    vBreaks.push_back(dLast);
+
+    std::vector<double> vParams;
+    for (size_t iPiece = 0; iPiece + 1 < vBreaks.size(); ++iPiece)
+    {
+        for (int ii = 0; ii < iSamplesPerPiece; ++ii)
+        {
+            const double dFraction = static_cast<double>(ii) / static_cast<double>(iSamplesPerPiece);
+            vParams.push_back(vBreaks[iPiece] + (vBreaks[iPiece + 1] - vBreaks[iPiece]) * dFraction);
+        }
+    }
+    vParams.push_back(dLast);
+
+    std::vector<double> vValues(vParams.size());
+    for (size_t ii = 0; ii < vParams.size(); ++ii)
+    {
+        vValues[ii] = fValue(vParams[ii]);
+        rRange.UnionWith(vValues[ii]);
+    }
+
+    constexpr double kInvPhi = 0.6180339887498949;
+    constexpr int kGoldenIterations = 60; // shrinks the bracket by kInvPhi^60, about 3e-13
+    for (size_t ii = 1; ii + 1 < vParams.size(); ++ii)
+    {
+        const bool bMax = vValues[ii] > vValues[ii - 1] && vValues[ii] >= vValues[ii + 1];
+        const bool bMin = vValues[ii] < vValues[ii - 1] && vValues[ii] <= vValues[ii + 1];
+        if (!bMax && !bMin)
+        {
+            continue;
+        }
+        // Search for the maximum of dSign * value, so one loop handles both kinds of extreme.
+        const double dSign = bMax ? 1.0 : -1.0;
+        double dA = vParams[ii - 1];
+        double dB = vParams[ii + 1];
+        double dC = dB - kInvPhi * (dB - dA);
+        double dD = dA + kInvPhi * (dB - dA);
+        double dFC = dSign * fValue(dC);
+        double dFD = dSign * fValue(dD);
+        for (int iIter = 0; iIter < kGoldenIterations; ++iIter)
+        {
+            if (dFC > dFD)
+            {
+                dB = dD;
+                dD = dC;
+                dFD = dFC;
+                dC = dB - kInvPhi * (dB - dA);
+                dFC = dSign * fValue(dC);
+            }
+            else
+            {
+                dA = dC;
+                dC = dD;
+                dFC = dFD;
+                dD = dA + kInvPhi * (dB - dA);
+                dFD = dSign * fValue(dD);
+            }
+        }
+        rRange.UnionWith(dSign * dFC);
+        rRange.UnionWith(dSign * dFD);
+    }
+}
+
 pxr::GfRange2d ComputePlaneLoopDomainFrom3dBoundary(
     const OcctFileSource& rSource,
     const OcctFileSource::Loop& rLoop,
@@ -1564,12 +1667,12 @@ pxr::GfRange2d ComputePlaneLoopDomainFrom3dBoundary(
         if (sGeom.pCurve3d)
         {
             const pxr::GfMatrix4d sCurveXf = ResolveLocation(rSource.Model(), sGeom.iCurveLocation) * rCoedge.mEdgeLoc;
-            constexpr int kSamples = 24;
-            for (int ii = 0; ii <= kSamples; ++ii)
-            {
-                const double t = sGeom.dFirst + (sGeom.dLast - sGeom.dFirst) * (static_cast<double>(ii) / static_cast<double>(kSamples));
-                fProject(EvalCurve3dPoint(*sGeom.pCurve3d, sCurveXf, t));
-            }
+            const SPreparedCurve3d sCurve = PrepareCurve3d(*sGeom.pCurve3d, sCurveXf);
+            pxr::GfRange1d sURange;
+            pxr::GfRange1d sVRange;
+            AccumulateCurveProjectionRange(sCurve, sGeom.dFirst, sGeom.dLast, rSurface.sOrigin, sUDir, sURange);
+            AccumulateCurveProjectionRange(sCurve, sGeom.dFirst, sGeom.dLast, rSurface.sOrigin, sVDir, sVRange);
+            sDomain.UnionWith(pxr::GfRange2d(pxr::GfVec2d(sURange.GetMin(), sVRange.GetMin()), pxr::GfVec2d(sURange.GetMax(), sVRange.GetMax())));
         }
 
         const int aiVerts[2] = { sGeom.iStartVertexStorageIndex, sGeom.iEndVertexStorageIndex };
@@ -1970,26 +2073,6 @@ void PrepareFaceLoopsForStaging(const OcctFileSource& rSource, OcctFileSource::F
     }
 }
 
-// Canonical dedup key for a TShape instance: its storage index plus its accumulated world
-// transform, quantized so that products composed along different (but physically identical) paths
-// hash to the same bucket.
-std::string MakeInstanceKey(int iStorageIndex, const pxr::GfMatrix4d& rXf)
-{
-    std::string sKey;
-    sKey.reserve(64);
-    sKey += std::to_string(iStorageIndex);
-    for (int r = 0; r < 4; ++r)
-    {
-        for (int c = 0; c < 4; ++c)
-        {
-            const double dRounded = std::round(rXf[r][c] * 1.0e6) / 1.0e6;
-            sKey += ':';
-            sKey += std::to_string(dRounded + 0.0); // +0.0 normalizes -0
-        }
-    }
-    return sKey;
-}
-
 } // namespace
 
 OcctStagingDriver::OcctStagingDriver(const OcctFileSource& rSource, BrepStagingState& rState) : m_rSource(rSource), m_rState(rState)
@@ -2225,17 +2308,19 @@ bool OcctStagingDriver::DriveFace(const OcctFileSource::Shell& rShell, const Occ
 
     // Surface geometry (converted first so we know whether the parameterization is periodic).
     SourceSurfaceData sSurfaceData;
+    const SSurface* pSourceSurface = nullptr;
     bool bSurfaceConverted = false;
     bool bSweptDomainValid = false;
     pxr::GfRange2d sSweptDomain;
     if (rFace.iSurfaceIndex >= 1 && static_cast<size_t>(rFace.iSurfaceIndex) <= m_rSource.Model().sSurfaces.size())
     {
         const SSurface& rSurface = m_rSource.Model().sSurfaces[static_cast<size_t>(rFace.iSurfaceIndex - 1)];
+        pSourceSurface = &rSurface;
         // World surface transform = surface-representation location, then the face's accumulated location.
         const pxr::GfMatrix4d sXf = ResolveLocation(m_rSource.Model(), rFace.iSurfaceLocation) * rFace.mFaceLoc;
         pxr::GfRange2d sSweptOut;
         const bool bIsSwept = (rSurface.eType == ESurfaceType::LinearExtrusion || rSurface.eType == ESurfaceType::Revolution);
-        bSurfaceConverted = ConvertSurface(rSurface, sXf, sSurfaceData.sSurfaceData, &sSourcePCurveBox, &sSweptOut);
+        bSurfaceConverted = ConvertSurface(rSurface, sXf, m_rSource.Tolerance(), sSurfaceData.sSurfaceData, &sSourcePCurveBox, &sSweptOut);
         if (bSurfaceConverted && bIsSwept && !sSweptOut.IsEmpty())
         {
             bSweptDomainValid = true;
@@ -2260,6 +2345,10 @@ bool OcctStagingDriver::DriveFace(const OcctFileSource::Shell& rShell, const Occ
     if (!bSurfaceConverted)
     {
         rError = "face " + std::to_string(rFace.iFaceStorageIndex) + ": unsupported or missing surface";
+        if (pSourceSurface)
+        {
+            rError += std::string(" (") + SurfaceTypeName(pSourceSurface->eType) + ")";
+        }
         return false;
     }
 
@@ -2271,7 +2360,7 @@ bool OcctStagingDriver::DriveFace(const OcctFileSource::Shell& rShell, const Occ
     const bool bSameFaceOrient = (rShell.bSameOrientationWithSolid == bExpectedShellSame) ? rFace.bSameOrientationWithShell :
                                                                                             !rFace.bSameOrientationWithShell;
 
-    // Parametric (UV) domain from the face's 2D pcurves; required by the BrepArray schema.
+    // Parametric (UV) domain from the face's 2D pcurves; required by the PrelimBrep schema.
     // Planes parameterize directly in their own (refDirection, axis x refDirection) frame, so the
     // exact domain is the projection of the boundary into that frame; we use it unconditionally for
     // planes (OCCT often stores no pcurves for them, and any stored pcurve is in this same frame).
@@ -2316,7 +2405,7 @@ bool OcctStagingDriver::DriveFace(const OcctFileSource::Shell& rShell, const Occ
         }
     }
 
-    // OCCT parameterizes a cone's V as slant distance along the ruling; the BrepArray cone schema
+    // OCCT parameterizes a cone's V as slant distance along the ruling; the PrelimBrep cone schema
     // (BrepSurfaceConeAPI) uses axial distance: S = origin + V*axis, radius = refRadius + V*tan(semiAngle).
     // Rescale the
     // pcurve-derived V by cos(semiAngle) to convert slant -> axial. A negative OCCT half-angle was emitted

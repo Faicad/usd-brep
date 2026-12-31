@@ -37,6 +37,15 @@ if sys.platform == "win32" and (_HERE / "usd" / "plugInfo.json").is_file():
     _plugin_paths = [str(_HERE / "usd"), os.environ.get("PXR_PLUGINPATH_NAME", "")]
     os.environ["PXR_PLUGINPATH_NAME"] = os.pathsep.join(p for p in _plugin_paths if p)
 
+# The wheel ships no OpenUSD: it runs on the OpenUSD of usd-exchange, a dependency that pip
+# installs beside it, so the process loads one OpenUSD whichever of usd_brep and pxr comes
+# first. On Linux the runpath finds usd_exchange.libs; Windows needs it as a DLL directory.
+_USD_EXCHANGE_LIBS = _HERE.parent / "usd_exchange.libs"
+if _USD_EXCHANGE_LIBS.is_dir():
+    if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
+        _USD_EXCHANGE_DLL_DIRECTORY = os.add_dll_directory(str(_USD_EXCHANGE_LIBS))
+    from pxr import Tf as _Tf  # noqa: E402,F401  load usd-exchange's OpenUSD, and its plugins, first
+
 # Beside this file in a wheel, at the package root in the packman layout.
 for _resources in (_HERE, _HERE.parent.parent):
     _schema = _resources / "omniSolid" / "resources"
@@ -48,6 +57,11 @@ for _resources in (_HERE, _HERE.parent.parent):
 # (build tree, packman). find_spec picks the layout without importing, so a real
 # load failure still raises its own error.
 if importlib.util.find_spec(f"{__name__}._omni_solid") is not None:
+    if not _USD_EXCHANGE_LIBS.is_dir():
+        raise ImportError(
+            "usd_brep needs the OpenUSD runtime of the usd-exchange package: reinstall usd-brep with pip, "
+            "without --no-deps, to install the usd-exchange version it pins"
+        )
     from ._omni_solid import *  # noqa: F403
     from . import _omni_solid as _core
 else:
@@ -56,8 +70,8 @@ else:
 
 __all__ = [_name for _name in dir(_core) if not _name.startswith("_")]
 
-# Register the binding submodules, otherwise the vendored `usd` resource
-# directory shadows the `usd` submodule as a namespace package.
+# Register the binding submodules, so that a `usd` directory on the search path
+# cannot shadow the `usd` submodule as a namespace package.
 for _name in __all__:
     _attr = getattr(_core, _name)
     if isinstance(_attr, types.ModuleType):

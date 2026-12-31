@@ -35,6 +35,9 @@ class SM_EXPORT SmBSplineSurface : public SmSurface
     friend class SmTree;
 
 protected:
+    // Reflect only the NURBS; derived mirror implementations update their analytic data.
+    SmStatus MirrorNurb(const SmAxis2Placement & crMirrorPlane); // in : mirror plane
+
     gw_SURFACE*           m_pNurb;                 // ptr to Bspline data of type gw_SURFACE
     SmBoolean             m_bNurbIsBorrowed;       // borrowed Nurb pointers are on the stack and
                                                    // can't do global operations
@@ -1092,6 +1095,10 @@ public:
       SmBSplineSurface               *& rpNewSurf           // out:                                                                         
     );
 
+    // Divides out the NURBS weights, which changes the shape of a rational surface.
+    // Sends no change notification, so a face-owned surface keeps its stale
+    // trimmed-surface cache. Do not use on an analytic surface (sphere, cylinder,
+    // surface of revolution, etc.): its analytic data is left unchanged.
     SmStatus MakeNonRational();
     SmStatus MakeSingular
     (

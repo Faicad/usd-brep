@@ -460,6 +460,23 @@ SmBoolean bDebugMe = FALSE ;
 } // end SmPolarConversion::SetUpPolarConversion
 
 /*******************************************************************//**
+PURPOSE: Map an angle using the endpoint-to-endpoint scale of an arc.
+NOTES: The STEP interval must have nonzero length. Do not clamp the fraction:
+       it gives an initial guess for conversion, or a parameter for an extension.
+***********************************************************************/
+static double sm_LinearNurbsParameter
+  (double             dAngleDeg,    // in : STEP angle in degrees
+   const SmExtent1d & crStepIvl,    // in : existing angular domain
+   double             dNurbsMin,    // in : minimum NURBS parameter
+   double             dNurbsMax,    // in : maximum NURBS parameter
+   SmBoolean          bInsideOut)   // in : NURBS traversal runs opposite to STEP
+{
+  double dFraction = (dAngleDeg - crStepIvl.GetMin()) / crStepIvl.GetLength();
+  if(bInsideOut) { return dNurbsMax + dFraction * (dNurbsMin - dNurbsMax); }
+  return dNurbsMin + dFraction * (dNurbsMax - dNurbsMin);
+}
+
+/*******************************************************************//**
 PURPOSE: Convert from a Polar parameter to a NURBS parameter.
 
 NOTES: 
@@ -485,23 +502,14 @@ SmBoolean bDebugMe = FALSE ;
   // init output
   rbExactConversion = FALSE ;
 
+  NER( m_cpCurve ); // Can't do anything if not set.
+
   // locals
   SmExtent1d sSTEPIvl    = m_cpCurve->GetSTEPInterval() ;
   SmBoolean  bInsideOut  = m_cpCurve->GetInsideOut() ;
   double     dAngleTol   = SM_EFF_ZERO_DEG ;  
-  double     dNURBSGuess ; 
-  
-  // when bInsideOut the NurbDomain is opposite to the StepDomain 
-  if(bInsideOut) { dNURBSGuess =  m_vNaturalKnots.GetLast()
-                                + (dPolarParameterDeg - sSTEPIvl.GetMin())
-                                / (sSTEPIvl.GetMax() - sSTEPIvl.GetMin()) 
-                                * (m_vNaturalKnots[0] - m_vNaturalKnots.GetLast()) ;
-                 }
-  else           { dNURBSGuess =  m_vNaturalKnots[0]
-                                + (dPolarParameterDeg - sSTEPIvl.GetMin())
-                                / (sSTEPIvl.GetMax() - sSTEPIvl.GetMin()) 
-                                * (m_vNaturalKnots.GetLast() - m_vNaturalKnots[0]) ;
-                 }
+  double dNURBSGuess = sm_LinearNurbsParameter(dPolarParameterDeg, sSTEPIvl,
+                                               m_vNaturalKnots[0], m_vNaturalKnots.GetLast(), bInsideOut);
 
   // when exact conversions tables are initialized - get a translation or a better guess
   if(m_bPolarConversionPossible)
@@ -700,8 +708,10 @@ SmBoolean bDebugMe = FALSE ;
 
   rbExactConversion = TRUE ;
 
-  // make sure to return the proper end value for closed curve seam conversions
-  if(m_cpCurve->IsClosed(m_cpCurve->GetNaturalInterval()))
+  // make sure to return the proper end value for closed curve seam conversions.
+  // The seam adjustments only apply at the ends of the knot/angle tables, so test those
+  // cheap conditions first and evaluate IsClosed() (three curve evaluations) only there.
+  if(m_vNaturalKnots.GetSize() > 0 && m_vAngles.GetSize() > 0)
     {
       SmBoolean bInsideOut = m_cpCurve->GetInsideOut() ;
       double dScaledZero   =  (m_vNaturalKnots.GetLast() - m_vNaturalKnots[0])
@@ -709,23 +719,23 @@ SmBoolean bDebugMe = FALSE ;
                              * SM_EFF_ZERO_DEG ;
 
       // when values are at opposing ends - move the end angle
-      if     (   ( bInsideOut && (   SM_ARE_SAME_TO_TOL(dNurbsParameter,     m_vNaturalKnots.GetLast(),dScaledZero)
+      const SmBoolean bMoveToMin =
+                 ( bInsideOut && (   SM_ARE_SAME_TO_TOL(dNurbsParameter,     m_vNaturalKnots.GetLast(),dScaledZero)
                                   && SM_ARE_SAME_TO_TOL(rdPolarParameterDeg, m_vAngles[0],             SM_EFF_ZERO_DEG)))
               || (!bInsideOut && (   SM_ARE_SAME_TO_TOL(dNurbsParameter,     m_vNaturalKnots[0], dScaledZero)
-                                  && SM_ARE_SAME_TO_TOL(rdPolarParameterDeg, m_vAngles.GetLast(),SM_EFF_ZERO_DEG))))
-        { 
-          // increment, rather than PolarParam = minAngle, to preserve tolerances 
-          rdPolarParameterDeg -= 360.0 ; 
-        }
-      else if(   ( bInsideOut && (   SM_ARE_SAME_TO_TOL(dNurbsParameter,     m_vNaturalKnots[0], dScaledZero)
+                                  && SM_ARE_SAME_TO_TOL(rdPolarParameterDeg, m_vAngles.GetLast(),SM_EFF_ZERO_DEG)));
+      const SmBoolean bMoveToMax = !bMoveToMin && (
+                 ( bInsideOut && (   SM_ARE_SAME_TO_TOL(dNurbsParameter,     m_vNaturalKnots[0], dScaledZero)
                                   && SM_ARE_SAME_TO_TOL(rdPolarParameterDeg, m_vAngles.GetLast(),SM_EFF_ZERO_DEG)))
               || (!bInsideOut && (   SM_ARE_SAME_TO_TOL(dNurbsParameter,     m_vNaturalKnots.GetLast(),dScaledZero)
-                                  && SM_ARE_SAME_TO_TOL(rdPolarParameterDeg, m_vAngles[0],             SM_EFF_ZERO_DEG))))
-        { 
-          // increment, rather than PolarParam = maxAngle, to preserve tolerances 
-          rdPolarParameterDeg += 360.0 ; 
-        }
+                                  && SM_ARE_SAME_TO_TOL(rdPolarParameterDeg, m_vAngles[0],             SM_EFF_ZERO_DEG))));
 
+      if((bMoveToMin || bMoveToMax) && m_cpCurve->IsClosed(m_cpCurve->GetNaturalInterval()))
+        {
+          // increment, rather than PolarParam = min/maxAngle, to preserve tolerances
+          if(bMoveToMin) { rdPolarParameterDeg -= 360.0 ; }
+          else           { rdPolarParameterDeg += 360.0 ; }
+        }
     } // end closed curve check
 
 #ifdef SM_DEBUG_CODE
@@ -1897,30 +1907,72 @@ SmStatus SmEllipse::ConvertTFromNURBSToSTEP
 } // end SmEllipse::ConvertTFromNURBSToSTEP
 
 /*******************************************************************//**
+PURPOSE: Test the angular span accepted by the NURBS arc builder, in degrees.
+***********************************************************************/
+static SmBoolean sm_IsValidNurbArcSpan(double dSpanDeg)
+{
+  return dSpanDeg > SM_EFF_ZERO_SQRT && dSpanDeg < 360.0 + SM_EFF_ZERO_SQRT;
+}
+
+/*******************************************************************//**
 PURPOSE: Adjust the curve by the given STEP-interval and rebuild 
             underlying Nurb.
 
-NOTES: Parameterization stays the same, only the extent changes.
+NOTES: Endpoints inside the old angular domain retain their NURBS parameters.
+       Outside endpoints use the old domain's endpoint-to-endpoint scale,
+       respecting reversed traversal. This extrapolation assigns a new domain;
+       it does not assume NURBS parameters are linear in angle within an arc.
+       Rebuilding can change the interior parameter mapping.
+       The angular span must satisfy MakeNurb's limits before and after
+       the angle reversal used for inside-out arcs.
 ***********************************************************************/
 SmStatus SmEllipse::AdjustSTEPInterval
   (const SmExtent1d & crNewSTEPInterval)  // in : new arc domain in degrees,
                                           //   range:[-360 <= Min <= Max <= 360], maxLength=360 
 {
+  // Reversing angles about 360 degrees can round a span across a limit.
+  double dNurbSpan = crNewSTEPInterval.GetLength();
+  if(m_bInsideOut)
+    { dNurbSpan = (360.0 - crNewSTEPInterval.GetMin())
+                 - (360.0 - crNewSTEPInterval.GetMax()); }
+  SER_MSG((sm_IsValidNurbArcSpan(crNewSTEPInterval.GetLength()) && sm_IsValidNurbArcSpan(dNurbSpan))
+          ? SM_SUCCESS : SM_ERR_INVALID_INPUT,
+          _T("AdjustSTEPInterval requires an angular span greater than 1e-6 and less than ")
+          _T("360 + 1e-6 degrees, before and after orientation conversion"));
+
   // no work - new interval is same as old 
   if(   crNewSTEPInterval.IsContainedBy(m_vAnalDomain, SM_EFF_ZERO)
      && m_vAnalDomain.IsContainedBy(crNewSTEPInterval, SM_EFF_ZERO))
     { return SM_SUCCESS; }
 
-  // Locals to get the Nurbs parameters corresponding to the new STEP interval.
-  SmBoolean bExactConversion ;
-  double dNurbsT0 = 0.0, dNurbsT1 = 0.0;
+  // The polar converter clamps outside angles, so it cannot assign parameters
+  // for an extension. Extrapolate those endpoints using the old domain scale.
+  // For endpoints still in the old arc, preserve the nonlinear conversion.
+  SmExtent1d sOldNurbsIvl = GetNaturalInterval();
+  SER_MSG((m_vAnalDomain.GetLength() > SM_EFF_ZERO_SQ)
+          ? SM_SUCCESS : SM_ERR_INVALID_INPUT,
+          _T("AdjustSTEPInterval cannot extend a degenerate angular interval"));
+  SmExtent1d sNewNurbsIvl;
   double dStepT0 = crNewSTEPInterval.GetMin();
   double dStepT1 = crNewSTEPInterval.GetMax();
-
-  // After these calls, the conversion may not be reciprocal. Need to reparameterize
-  SER( m_vPolarConverter.ConvertToNURBSParameter(dStepT0, dNurbsT0, bExactConversion) );
-  SER( m_vPolarConverter.ConvertToNURBSParameter(dStepT1, dNurbsT1, bExactConversion) );
-  SmExtent1d sNewNurbsIvl( dNurbsT0, dNurbsT1 );
+  for(ULONG ii = 0; ii < 2; ii++)
+    {
+      double dAngle = ii == 0 ? dStepT0 : dStepT1;
+      double dT;
+      if(m_vAnalDomain.ContainsValue(dAngle))
+        {
+          SmBoolean bExactConversion;
+          SER(m_vPolarConverter.ConvertToNURBSParameter(dAngle, dT, bExactConversion));
+        }
+      else
+        { dT = sm_LinearNurbsParameter(dAngle, m_vAnalDomain, sOldNurbsIvl.GetMin(),
+                                      sOldNurbsIvl.GetMax(), m_bInsideOut); }
+      sNewNurbsIvl.AddValue(dT);
+    }
+  // MakeNurb replaces the current basis. Check its target interval before
+  // changing the analytic domain or notifying owners of an edit.
+  SER_MSG(IsValidReparameterizationTarget(sNewNurbsIvl) ? SM_SUCCESS : SM_ERR_INVALID_INPUT,
+          _T("AdjustSTEPInterval requires a representable, nondegenerate target NURBS span"));
 
   // save the input
   m_vAnalDomain = crNewSTEPInterval;
@@ -1929,25 +1981,31 @@ SmStatus SmEllipse::AdjustSTEPInterval
 
   SER(MakeNurb());
 
-  // MakeNurb() creates m_pNurb parameterized 0 -> 1   [B284]
-  SmBSplineCurve::EditParameterization( sNewNurbsIvl );
+  // Restore the chosen interval after rebuilding the NURBS basis.
+  SER(SmBSplineCurve::EditParameterization(sNewNurbsIvl));
 
   Notify(SM_NO_POST_EDIT, this, SM_NO_GET_OWNER(this), NULL);
 
 #ifdef SM_DEBUG_CODE
 SmBoolean bDebugMe = FALSE ;
   // compare the NURBS parameters to the STEP interval
-  double dNurb = dNurbsT0, dStep = dStepT0;
+  double dNurb = m_bInsideOut ? sNewNurbsIvl.GetMax() : sNewNurbsIvl.GetMin();
   for (ULONG di = 0; di < 2; di++ )
     {
       if (di == 1)
-        { dNurb = dNurbsT1; dStep = dStepT1; }
+        { dNurb = m_bInsideOut ? sNewNurbsIvl.GetMin() : sNewNurbsIvl.GetMax(); }
+
+      // MakeNurb can snap an endpoint when it builds a full turn. Check the
+      // snap separately, then test conversion and geometry on the stored arc.
+      double dRequestedStep = di == 0 ? dStepT0 : dStepT1;
+      double dStep = di == 0 ? m_vAnalDomain.GetMin() : m_vAnalDomain.GetMax();
       
       // check conversions reciprocity
       double sCheckParam ;
       ConvertTFromNURBSToSTEP(dNurb, sCheckParam) ; 
       double dTDist       = dStep- sCheckParam ;
       double dScaledTZero = SM_EFF_ZERO * 1000.0 * (1.0 + smos_Fabs(dStep)) ;
+      SM_ASSERT(smos_Fabs(dRequestedStep - dStep) <= smos_Max(SM_EFF_ZERO_SQRT, dScaledTZero));
 
       if(smos_Fabs(dTDist) >= dScaledTZero)
         { 
@@ -2114,6 +2172,51 @@ SmBoolean bDebugMe = FALSE ;
   return SM_SUCCESS;
 
 } // end SmEllipse::Copy
+
+/*******************************************************************//**
+PURPOSE: Create a mirror copy of this ellipse (or circle) about the X, Y plane
+    of the SmAxis2Placement that is still an SmEllipse (or SmCircle).
+
+NOTES: The point at angle t of the mirror is the mirror of the point at angle t,
+    so reflecting the frame's origin and X and Y axes keeps the angle domain,
+    radii and NURBS parameterization. SetCanonical builds the Z axis from X and Y,
+    so the new frame is right handed. The NURBS is the one that
+    SmBSplineCurve::CreateMirrorCurve makes.
+***********************************************************************/
+SmStatus SmEllipse::CreateMirrorCurve
+  (const SmContext        & crContext,      // in : context for the new curve
+   const SmAxis2Placement & crMirrorPlane,  // in : mirror plane
+   SmCurve               *& rpMirrorCurve)  // out: new curve, same type as this
+{
+  rpMirrorCurve = NULL;
+
+  // the mirrored NURBS as a plain B-spline
+  SmCurve * pMirroredNurb = NULL;
+  SER(SmBSplineCurve::CreateMirrorCurve(crContext, crMirrorPlane, pMirroredNurb));
+  NER(pMirroredNurb);
+  SmObjDelete sNurbCleanup(pMirroredNurb);
+
+  SmCurve * pCopy = NULL;
+  SER(Copy(crContext, pCopy));
+  NER(pCopy);
+  SmObjDelete sCleanup(pCopy);
+  SmEllipse * pMirror = (SmEllipse *)pCopy;
+
+  // the origin as a point, the axes as vectors: a unit axis added to a far origin would be lost
+  SmPoint3d sOrigin, sXMirror, sYMirror;
+  crMirrorPlane.MirrorPoint(m_vPosition.GetOriginRef(), sOrigin);
+  crMirrorPlane.MirrorVector(m_vPosition.GetXAxisRef(), sXMirror);
+  crMirrorPlane.MirrorVector(m_vPosition.GetYAxisRef(), sYMirror);
+  SER(pMirror->m_vPosition.SetCanonical(sOrigin,
+                                        SmVector3d(sXMirror.x, sXMirror.y, sXMirror.z),
+                                        SmVector3d(sYMirror.x, sYMirror.y, sYMirror.z)));
+  SER(pMirror->SetFromGwNurb(GetDim(), ((SmBSplineCurve *)pMirroredNurb)->GetOrCreateGwNurbPointer()));
+
+  sCleanup.Clear();
+  rpMirrorCurve = pMirror;
+  return SM_SUCCESS;
+
+} // end SmEllipse::CreateMirrorCurve
 
 /*******************************************************************//**
 PURPOSE: Method to create a canonical ellipse object.
@@ -3550,8 +3653,7 @@ SmStatus SmEllipse::MakeNurb
   // allocate the gw_CURVE
   gw_CURVE Cur;
   N_CrvInitArrays(&Cur);
-  SM_ASSERT( smos_Fabs(dEndAngDeg-dStartAngDeg) > SM_EFF_ZERO_SQRT) ;
-  SM_ASSERT( smos_Fabs(dEndAngDeg-dStartAngDeg) < 360.0 + SM_EFF_ZERO_SQRT) ;
+  SM_ASSERT( sm_IsValidNurbArcSpan(smos_Fabs(dEndAngDeg-dStartAngDeg)) ) ;
   
   // Convert 3d tolerance to Angle tol [B630]
   

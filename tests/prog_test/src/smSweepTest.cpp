@@ -1258,8 +1258,82 @@ PURPOSE ---
 
 USAGE NOTES ---
 **************************************************************/
+static SmStatus my_test_cylindrical_box_full_turn()
+{
+  MYPRINTF(_T("\nEntered: my_test_cylindrical_box_full_turn"));
+
+  // Shifted starts exercise angle wrapping. Both sides of the full-turn
+  // tolerance must produce a closed tube, while a distinct gap stays open.
+  struct SmCylindricalBoxCase
+  {
+    double dStartAngleDeg;
+    double dSweepAngleDeg;
+    ULONG  lExpectedFaces;
+  };
+  const SmCylindricalBoxCase aCases[] =
+  {
+    {   0.0, 360.0,                         4 },
+    { -90.0, 360.0,                         4 },
+    {  45.0, 360.0,                         4 },
+    { 360.0, 360.0,                         4 },
+    {   0.0, 360.0 - 0.5 * SM_EFF_ZERO_DEG, 4 },
+    {  45.0, 360.0 + 0.5 * SM_EFF_ZERO_DEG, 4 },
+    {   0.0, 359.99,                        6 },
+    {  45.0,  90.0,                         6 },
+  };
+  SmContext sContext;
+  for (ULONG ii = 0; ii < sizeof(aCases) / sizeof(aCases[0]); ii++)
+    {
+      // Exercise a translated frame whose cylinder axis is not world Z.
+      SmAxis2Placement sFrame;
+      SER(sFrame.SetCanonical(SmPoint3d(2.0, 3.0, 4.0), SmVector3d(0.0, 1.0, 0.0), SmVector3d(0.0, 0.0, 1.0)));
+      SmBrep * pBrep = new(sContext) SmBrep();
+      SmObjDelete sCleanup(pBrep);
+      SmPrimitiveCreation sCreation(pBrep->GetInfiniteRegion());
+      SER(sCreation.CreateCylindricalBox(10.0, 2.0, 5.0, aCases[ii].dStartAngleDeg,
+                                         aCases[ii].dStartAngleDeg + aCases[ii].dSweepAngleDeg, sFrame));
+      AERN_MSG(pBrep->GetNumFaces() == aCases[ii].lExpectedFaces, SM_ERR, _T("Cylindrical box has incorrect face count"));
+      AERN_MSG(pBrep->IsManifoldSolid(), SM_ERR, _T("Cylindrical box is not a manifold solid"));
+      SmAssertArray sAsserts;
+      SER(pBrep->ValidatePointers(&sAsserts, SM_LEVEL_2, NULL));
+      AERN_MSG(pBrep->AssertValid(&sAsserts, SM_LEVEL_2, SM_WALK) && sAsserts.GetSize() == 0,
+               SM_ERR, _T("Cylindrical box failed full validation"));
+
+      if (aCases[ii].lExpectedFaces == 4)
+        {
+          SmTArray<SmFace*> sFaces;
+          pBrep->GetFaces(sFaces);
+          ULONG lAnnularCaps = 0;
+          for (ULONG jj = 0; jj < sFaces.GetSize(); jj++)
+            {
+              if (sFaces[jj]->GetSurface()->IsKindOf(SmPlane_TYPE))
+                {
+                  SmTArray<SmLoop*> sLoops;
+                  sFaces[jj]->GetLoops(sLoops);
+                  AERN_MSG(sLoops.GetSize() == 2, SM_ERR, _T("Full-turn cap must have an outer loop and a hole"));
+                  lAnnularCaps++;
+                }
+            }
+          AERN_MSG(lAnnularCaps == 2, SM_ERR, _T("Full-turn box must have two annular caps"));
+        }
+
+      double dArea = 0.0, dVolume = 0.0, dMass = 0.0;
+      SmTArray<SmVector3d> sMoments;
+      sMoments.SetSize(8);
+      SmPoint3d sCenter = sFrame.GetOrigin() + 5.0 * sFrame.GetZAxis();
+      SER(pBrep->ComputePreciseProperties(1.0e-5, sCenter, SmMassPropertyBehavior(),
+                                          dArea, dVolume, dMass, sMoments));
+      double dSweepAngleDeg = aCases[ii].lExpectedFaces == 4 ? 360.0 : aCases[ii].dSweepAngleDeg;
+      double dExpectedVolume = SM_PI * (25.0 - 4.0) * 10.0 * dSweepAngleDeg / 360.0;
+      AERN_MSG(smos_Fabs(dVolume - dExpectedVolume) < 1.0e-4 * dExpectedVolume,
+               SM_ERR, _T("Cylindrical box has incorrect signed volume"));
+    }
+  return SM_SUCCESS;
+}
+
 SmStatus my_primsol_regression()
 {
+  SmStatus sResult = SM_SUCCESS;
 
   MYPRINTF( _T( "\nEntered: my_primsol_regression 1" ) );
 
@@ -1270,10 +1344,12 @@ SmStatus my_primsol_regression()
   {
     SM_SPRINTF( sBuff, _T( "\nEntered: my_primsol_demo %ld" ), i );
     MYPRINTF( sBuff );
-    my_primsol_demo( sContext, sBreps, 1000 );
+    PT_RUN(sResult, my_primsol_demo( sContext, sBreps, 1000 ));
   }
 
   DELETE_ALL_PARTS( sBreps );
+
+  SER(my_test_cylindrical_box_full_turn());
 
   // CreateCylindricalBox rejects invalid dimensions with SM_ERR_INVALID_INPUT
   // and builds nothing, in both debug and release builds.
@@ -1286,6 +1362,7 @@ SmStatus my_primsol_regression()
     { 10.0, 2.0, 5.0, 400.0, 450.0, SM_ERR_INVALID_INPUT },  // start angle out of range
     { 10.0, 2.0, 5.0,  90.0,  10.0, SM_ERR_INVALID_INPUT },  // end before start
     { 10.0, 2.0, 5.0,   0.0, 400.0, SM_ERR_INVALID_INPUT },  // sweep over 360
+    { 10.0, 2.0, 5.0,   0.0, 360.0 + 2.0 * SM_EFF_ZERO_DEG, SM_ERR_INVALID_INPUT }, // beyond snap tolerance
   };
   SmAxis2Placement sFrame;
   for( ULONG ii = 0; ii < sizeof(sCases) / sizeof(sCases[0]); ii++ )
@@ -1307,7 +1384,7 @@ SmStatus my_primsol_regression()
     }
   }
 
-  return SM_SUCCESS;
+  return sResult;
 
 } // end my_primsol_regression
 
@@ -1366,7 +1443,7 @@ SmStatus my_sweep_demo
           smos_WriteBuffer(sBuff);
 
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmVector3d sVec(0,0,10);
           SmTArray<SmVertex*> sVertices;
           pBrep->GetShellVertices(sVertices);
@@ -1425,7 +1502,7 @@ SmStatus my_sweep_demo
           smos_WriteBuffer(sBuff);
 
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
            SmVector3d sVec(0,0,10);
           SmTArray<SmVertex*> sVertices;
           pBrep->GetVertices(sVertices);
@@ -1477,7 +1554,7 @@ SmStatus my_sweep_demo
           smos_WriteBuffer(sBuff);
     
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmVector3d sVec(0,0,10);
           SmTArray<SmVertex*> sVertices;
           pBrep->GetVertices(sVertices);
@@ -1529,7 +1606,7 @@ SmStatus my_sweep_demo
           smos_WriteBuffer(sBuff);
 
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmVector3d sVec(0,0,10);
           SmTArray<SmEdge*> sEdges;
           pBrep->GetEdges(sEdges);
@@ -1581,7 +1658,7 @@ SmStatus my_sweep_demo
 
           // edges high
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmVector3d sVec(0,0,10);
           SmTArray<SmEdge*> sEdges;
           pBrep->GetEdges(sEdges);
@@ -1628,7 +1705,7 @@ SmStatus my_sweep_demo
           smos_WriteBuffer(sBuff);
 
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmVector3d sVec(0,0,10);
           SmTArray<SmFace*> sFaces;
           pBrep->GetFaces(sFaces);
@@ -1676,7 +1753,7 @@ SmStatus my_sweep_demo
           smos_WriteBuffer(sBuff);
 
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmVector3d sVec(0,0,10);
           SmTArray<SmFace*> sFaces;
           pBrep->GetFaces(sFaces);
@@ -1734,7 +1811,7 @@ SmStatus my_sweep_demo
           smos_WriteBuffer(sBuff);
 
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmVector3d sVec(0,0,10);
           SmTArray<SmEdge*> sEdges;
           pBrep->GetEdges(sEdges);
@@ -1790,7 +1867,7 @@ SmStatus my_sweep_demo
 
           // vertices same
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmPoint3d sCenter(-10, 0, 0);
           SmVector3d sAxis(0, 1, 0);
           double dAngle = 30;
@@ -1843,7 +1920,7 @@ SmStatus my_sweep_demo
 
           // vertices high three times
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmPoint3d sCenter(-10, 0, 0);
           SmVector3d sAxis(0, 1, 0);
           double dAngle = 30;
@@ -1899,7 +1976,7 @@ SmStatus my_sweep_demo
 
           // vertices high, full circle
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmPoint3d sCenter(-10, 0, 0);
           SmVector3d sAxis(0, 1, 0);
           double dAngle = 360;
@@ -1954,7 +2031,7 @@ SmStatus my_sweep_demo
 
           // edges same
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmPoint3d sCenter(-10, 0, 0);
           SmVector3d sAxis(0, -1, 0);
           double dAngle = 36;
@@ -2009,7 +2086,7 @@ SmStatus my_sweep_demo
 
           // faces same
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmPoint3d sCenter(-10, 0, 0);
           SmVector3d sAxis(0, -1, 0);
           double dAngle = 36;
@@ -2065,7 +2142,7 @@ SmStatus my_sweep_demo
 
           // vertices high three times
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmPoint3d sCenter(-10, 0, 0);
           SmVector3d sAxis(0, 1, 0);
           double dAngle = 30;
@@ -2121,7 +2198,7 @@ SmStatus my_sweep_demo
 
           // faces same
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmPoint3d sCenter(-10, 0, 0);
           SmVector3d sAxis(0, -1, 0);
           double dAngle = 36;
@@ -2177,7 +2254,7 @@ SmStatus my_sweep_demo
 
           // faces same
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmPoint3d sCenter(-0, 0, 0);
           SmVector3d sAxis(0, -1, 0);
           double dAngle = 36;
@@ -2234,7 +2311,7 @@ SmStatus my_sweep_demo
 
           // faces same
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmPoint3d sCenter(1, 8, 0);
           SmVector3d sAxis(3, -3, 0);
           double dAngle = 36;
@@ -2292,7 +2369,7 @@ SmStatus my_sweep_demo
 
           // faces same
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmPoint3d sCenter(0, 5, 0);
           SmVector3d sAxis(1, 0, 0);
           double dAngle = 36;
@@ -2349,7 +2426,7 @@ SmStatus my_sweep_demo
 
 
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmPoint3d sCenter(-5, -5, 0);
           SmVector3d sAxis(-1, 1, 0);
           double dAngle = 90;
@@ -2413,7 +2490,7 @@ SmStatus my_sweep_demo
           smos_WriteBuffer(sBuff);
 
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmPoint3d sCenter(0, 0, 0);
           SmVector3d sAxis(-1, 1, 0);
           double dAngle = 90;
@@ -2475,7 +2552,7 @@ SmStatus my_sweep_demo
           smos_WriteBuffer(sBuff);
 
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           SmPoint3d sCenter(0, 0, 0);
           SmVector3d sAxis(0, 1, 0);
           double dAngle = 90;
@@ -2539,7 +2616,7 @@ SmStatus my_sweep_demo
             smos_WriteBuffer(sBuff);
 
             DELETE_ALL_PARTS(rPartBreps);
-            my_create_test_brep(crContext,pBrep);
+            SER(my_create_test_brep(crContext,pBrep));
             SmPoint3d sCenter(-5, -5, 0);
             SmVector3d sAxis(-1, 1, 0);
             double dAngle = 360;
@@ -2607,7 +2684,7 @@ SmStatus my_sweep_demo
             smos_WriteBuffer(sBuff);
 
             DELETE_ALL_PARTS(rPartBreps);
-            my_create_test_brep(crContext,pBrep);
+            SER(my_create_test_brep(crContext,pBrep));
             SmPoint3d sCenter(0, 0, 0);
             SmVector3d sAxis(-1, 1, 0);
             double dAngle = 360;
@@ -2673,7 +2750,7 @@ SmStatus my_sweep_demo
             smos_WriteBuffer(sBuff);
 
             DELETE_ALL_PARTS(rPartBreps);
-            my_create_test_brep(crContext,pBrep);
+            SER(my_create_test_brep(crContext,pBrep));
             SmPoint3d sCenter(0, 0, 0);
             SmVector3d sAxis(0, 1, 0);
             double dAngle = 360;
@@ -2792,7 +2869,7 @@ SmStatus my_sweep_demo
 
       DELETE_ALL_PARTS(rPartBreps);
       pBrep = new(crContext) SmBrep();
-      my_make_hollow_box( pBrep );
+      SER(my_make_hollow_box( pBrep ));
       SmVector3d sVec( 11, 22, 33 );
       SmTranslationalSweepGeometry sTSG(sVec);
 
@@ -2918,7 +2995,7 @@ SmStatus my_sweep_demo
 
       DELETE_ALL_PARTS(rPartBreps);
       pBrep = new(crContext) SmBrep();
-      my_make_block_with_lines( pBrep );
+      SER(my_make_block_with_lines( pBrep ));
       SmVector3d sVec( -5, 10, -25 );
       SmTranslationalSweepGeometry sTSG( sVec );
 
@@ -2963,7 +3040,7 @@ SmStatus my_sweep_demo
 
       DELETE_ALL_PARTS(rPartBreps);
       pBrep = new(crContext) SmBrep();
-      my_make_block_with_lines( pBrep );
+      SER(my_make_block_with_lines( pBrep ));
 
       SmPoint3d  sBase(  40, 20,   0 );
       SmVector3d sAxis( -20, 50,  10 );
@@ -3086,7 +3163,7 @@ SmStatus my_sweep_demo
       default:
         {
           DELETE_ALL_PARTS(rPartBreps);
-          my_create_test_brep(crContext,pBrep);
+          SER(my_create_test_brep(crContext,pBrep));
           rPartBreps.Add(pBrep);
           pBrep->ValidatePointers();
           break;
@@ -3231,8 +3308,46 @@ static SmStatus my_test_dosweep_null_region()
 
 } // end my_test_dosweep_null_region
 
+// Callers built against the existing kernel ABI pass five fields by address.
+static_assert( sizeof( SmSweepOptions ) == 5 * sizeof( SmBoolean ), "SmSweepOptions ABI size changed" );
+
+// Perpendicular alignment rotates the tilted section about its own center.
+// Using the off-center path start as the pivot would also move the section.
+static SmStatus my_test_orient_offset_sweep_profile( const SmContext& crContext )
+{
+  const SmPoint3d        sCenter( 14, 18, 30 );
+  const SmAxis2Placement sPlane( sCenter, SmVector3d( 1, 0, 0 ), SmVector3d( 0, 0.6, 0.8 ) );
+  SmBSplineCurve        *pProfile = NULL;
+  SmBSplineCurve        *pPath    = NULL;
+  SER( SmBSplineCurve::CreateCircleSegment( crContext, 3, sPlane, 1.0, 0.0, 360.0, SM_CO_QUADRATIC, pProfile ) );
+  SmObjDelete sCleanProfile( pProfile );
+  SER( SmBSplineCurve::CreateLineSegment( crContext, 3, SmPoint3d( 10, 20, 30 ), SmPoint3d( 10, 20, 38 ), pPath ) );
+  SmObjDelete sCleanPath( pPath );
+
+  SmSweepOptions sOptions;
+  sOptions.SetProfilePlacement( SmSweepProfilePlacement::KeepPosition );
+  sOptions.bOrientProfilePerpendicularToPath = TRUE;
+  sOptions.bCapEndsArg                       = TRUE;
+
+  SmBrep             *pBrep = new (crContext) SmBrep();
+  SmObjDelete         sCleanBrep( pBrep );
+  SmPrimitiveCreation sCreation( pBrep->GetInfiniteRegion() );
+  SmTArray<SmCurve*>  sProfiles;
+  SmTArray<SmFace*>   sStartFaces, sSideFaces, sEndFaces;
+  sProfiles.Add( pProfile );
+  SER( sCreation.CreateCurveSweep( sProfiles, pPath, NULL, NULL, 1.0e-5,
+                                   &sOptions, sStartFaces, sSideFaces, sEndFaces ) );
+  AERN_MSG( sStartFaces.GetSize() == 1, SM_ERR, _T("Expected one start cap on the swept circle") );
+  SmExtent3d sBounds;
+  SER( sStartFaces[0]->CalculateTightBoundingBox( sBounds ) );
+  AERN_MSG( sBounds.GetMid().DistanceBetween( sCenter ) < 1.0e-6, SM_ERR, _T("Perpendicular alignment moved the profile center") );
+  AERN_MSG( sBounds.GetSize().z < 1.0e-6, SM_ERR, _T("Start cap is not perpendicular to the path") );
+  return SM_SUCCESS;
+}
+
 SmStatus my_sweep_regression()
 {
+  SmStatus sResult = SM_SUCCESS;
 
   MYPRINTF( _T( "\nEntered: my_sweep_regression 1" ) );
 
@@ -3247,15 +3362,16 @@ SmStatus my_sweep_regression()
   {
     SM_SPRINTF( sBuff, _T( "\nEntered: my_sweep_demo %ld" ), ii );
     MYPRINTF( sBuff );
-    my_sweep_demo( sContext, sBreps, ii );
+    PT_RUN(sResult, my_sweep_demo( sContext, sBreps, ii ));
   }
   DELETE_ALL_PARTS( sBreps );
 
   SER( my_test_dosweep_null_region() );
+  SER( my_test_orient_offset_sweep_profile( sContext ) );
 
   //   SER(my_test_primsol());
 
-  return SM_SUCCESS;
+  return sResult;
 
 } // end my_sweep_regression
 

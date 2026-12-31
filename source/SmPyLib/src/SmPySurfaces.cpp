@@ -100,6 +100,10 @@ void bind_surfaces(BoundModule& m)
        "    The generatrix should not cross the rotation axis - that produces\n"
        "    self-intersection. The result is a standalone surface, not a\n"
        "    solid; for a solid of revolution use ``rotational_sweep``.\n"
+       "    Only the first surface of the revolved result is returned. The\n"
+       "    revolve splits the curve at interior tangent discontinuities\n"
+       "    (kinks) and revolves each piece separately, so for a kinked curve\n"
+       "    use ``rotational_sweep`` to get every piece.\n"
        "\n"
        "See Also:\n"
        "    create_extrude_surface: Linear sweep along a vector.\n"
@@ -271,6 +275,11 @@ void bind_surfaces(BoundModule& m)
        "Returns:\n"
        "    Surface: swept surface.\n"
        "\n"
+       "Notes:\n"
+       "    The profile is reoriented along the path (not only translated),\n"
+       "    and the result is a B-spline approximation within a fixed\n"
+       "    tolerance of 1e-5 model units. Neither can be changed.\n"
+       "\n"
        "See Also:\n"
        "    create_extrude_surface: Sweep along a straight vector.\n"
        "    create_surface_revolution: Sweep around an axis.\n"
@@ -307,16 +316,19 @@ void bind_surfaces(BoundModule& m)
 
     m.def("create_planar_faces", [](std::vector<SmCurve*>& curves) {
         SmTArray<SmCurve*> arr;
-        for (auto* c : curves) arr.Add(c);
+        SmPyStandaloneCopies standalone;
+        for (auto* c : curves) arr.Add(standalone(c));
         SmBrep* r = nullptr;
-        CHECK_STATUS(SmApiCreatePlanarFaces(arr, r));
+        CHECK_STATUS(SmApiCreatePlanarFaces(arr, r)); // a failed call leaves the curves with us
+        standalone.release();
         return r;
     }, py::return_value_policy::reference,
        py::arg("curves"),
        "Consumes: curves; returns new Brep.\n"
        "\n"
        "Build a sheet-body Brep made of planar faces from one or more closed\n"
-       "planar curve loops.\n"
+       "planar curve loops. A curve that belongs to a Brep (``Edge.curve()``)\n"
+       "is copied, not consumed.\n"
        "\n"
        "Args:\n"
        "    curves: Coplanar curves forming one or more closed loops. Curves\n"
@@ -335,7 +347,8 @@ void bind_surfaces(BoundModule& m)
        "    pass a plane normal. Multiple coplanar loops produce one face per\n"
        "    loop (or with-holes faces if loops nest), all packed into a single\n"
        "    Brep. Returns a sheet body (open shell), not a manifold solid -\n"
-       "    use ``linear_sweep`` to extrude into a solid.\n"
+       "    use ``linear_sweep`` to extrude into a solid. Endpoint matching\n"
+       "    uses the new Brep's default tolerance, which cannot be set.\n"
        "\n"
        "See Also:\n"
        "    create_plane: Single-rectangle planar sheet.\n"

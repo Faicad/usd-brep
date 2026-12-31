@@ -7,7 +7,7 @@ This file provides guidance to AI coding agents when working with code in this r
 
 ## Project Overview
 
-SMLib is a NURBS-based boundary representation (BRep) solid modeling kernel. It represents solids as collections of topological entities (shells, faces, edges, vertices) bound to exact geometric definitions (NURBS surfaces, B-spline curves, analytic primitives). Geometry is mathematically exact and resolution-independent, unlike polygon meshes.
+SMLib is a boundary representation (BRep) solid modeling kernel for NURBS and analytic geometry. It represents solids as collections of topological entities (shells, faces, edges, vertices) bound to exact geometric definitions (NURBS surfaces, B-spline curves, analytic primitives). Geometry is mathematically exact and resolution-independent, unlike polygon meshes.
 
 The library is layered: a low-level C++ kernel (`SMLib`), a stable C-style C++ wrapper (`SM_API`), a USD integration layer (`SM_API_USD`), and Python bindings (`SmPyLib` / `_omni_solid`).
 
@@ -27,7 +27,7 @@ The library is layered: a low-level C++ kernel (`SMLib`), a stable C-style C++ w
 ./repo.sh format
 ```
 
-See the [build instructions](README.md#build-it) for prerequisites and Windows/macOS commands.
+See the [build instructions](BUILDING.md#build-it) for prerequisites and Windows/macOS commands.
 
 ## Code Style
 
@@ -42,7 +42,7 @@ See the [build instructions](README.md#build-it) for prerequisites and Windows/m
 
 1. **`SMLib`** (`source/SMLib/`) — core C++ kernel. Owns all geometry/topology classes (`SmBrep`, `SmFace`, `SmEdge`, `SmSurface`, `SmBSplineCurve`, …) and the algorithms. Memory is managed by an internal `SmContext`.
 2. **`SM_API`** (`source/SM_API/`) — high-level C-style C++ API. Functions follow `SmApi*` naming. Primary surface for booleans, sweeps, fillets, tessellation, etc.
-3. **`SM_API_USD`** (`source/SM_API_USD/`) — USD import/export. BRep data is stored as a custom `BrepArray` schema alongside standard USD prims.
+3. **`SM_API_USD`** (`source/SM_API_USD/`) — USD import/export. BRep data is stored as a custom `PrelimBrep` schema alongside standard USD prims.
 4. **`BREP_SM_USD` / `BREP_USD_DATA`** — internal libraries doing the BRep ↔ USD data conversion.
 5. **`SmPyLib`** (`source/SmPyLib/`, module `_omni_solid`) — pybind11 bindings exposing `SM_API` and `SM_API_USD` to Python, plus tessellation to `PolyBrep` and polygon-mesh booleans.
 
@@ -139,7 +139,7 @@ Conventions: points/vectors are 3-tuples; return values are opaque handles (`Bre
 **Mutation conventions:** common docstring contracts for BRep operations are listed below.
 Consult the individual operation for exceptions and ownership details:
 
-- **`Pure: returns new <type>; inputs unchanged.`** — read-only producer. Example: `offset_brep`, `shell_brep`, `create_box`, `create_sphere`, `linear_sweep`, `tessellate`.
+- **`Pure: returns new <type>; inputs unchanged.`** — read-only producer. Example: `shell_brep`, `create_box`, `create_sphere`, `linear_sweep`, `tessellate`.
 - **`Consumes: <args>; returns new Brep.`** — ownership of the named inputs transfers to the operation; use only the returned Brep afterward. The result can reuse the modified primary operand. Example: `boolean_union`, `boolean_difference`, `merge_breps`.
 - **`Mutates: <arg>; returns the same handle for chaining.`** — modifies the first argument *and* returns it, so calls compose: `box = sm.fillet_edges(sm.translate(box, (0,0,5)), edges, radius=0.5)`. Example: `fillet_edges`, `cut`, `translate`, `rotate`, `heal_brep`.
 - **`Mutates: <arg>; returns (handle, ...diagnostics) for chaining.`** — same as above plus a tuple of report values; the handle comes *first* so unpacking is forward-compatible. Example: `stitch_into_solid`, `unify_normals`.
@@ -179,7 +179,7 @@ SMLib (analytic primitives + NURBS surfaces, sweeps, booleans, fillets)
 
 Hard rules:
 
-- **Do not round-trip through `BrepArray` USD prims** for asset authoring. Stay in-process via
+- **Do not round-trip through `PrelimBrep` USD prims** for asset authoring. Stay in-process via
   `_omni_solid` and only emit `UsdGeom.Mesh` at the end. Round-tripping costs latency and collapses
   per-entity effective tolerances to one per-BRep maximum.
 - Start from `tools/scripts/example_generate_asset.py` — it's a runnable reference; copy and adapt.
@@ -187,31 +187,34 @@ Hard rules:
 ## Deeper Docs
 
 - **[.agents/docs/OVERVIEW.md](.agents/docs/OVERVIEW.md)** — long-form architecture overview (concepts, layout, full header map, common patterns).
-- **[.agents/skills/smlib-brep-model/references/brep-format.md](.agents/skills/smlib-brep-model/references/brep-format.md)** — canonical `SmBrep` runtime/`SmBrepData` structure, validity, validator coverage, special topology, and BrepArray translation contract.
+- **[.agents/skills/smlib-brep-model/references/brep-format.md](.agents/skills/smlib-brep-model/references/brep-format.md)** — canonical `SmBrep` runtime/`SmBrepData` structure, validity, validator coverage, special topology, and PrelimBrep translation contract.
 - **[.agents/docs/generate_asset.md](.agents/docs/generate_asset.md)** — full asset-generation playbook.
 - **[.agents/docs/errors.md](.agents/docs/errors.md)** — `RuntimeError` decoder: every `SM_ERR_*` code with typical causes and remedies; how to read the kernel trace.
 - **[.agents/operations/INDEX.md](.agents/operations/INDEX.md)** — operation router.
-- **[source/HYDRA_USD_BREP/README.md](source/HYDRA_USD_BREP/README.md)** — viewing BrepArrays in usdview: the launcher, requirements and display modes.
+- **[source/HYDRA_USD_BREP/README.md](source/HYDRA_USD_BREP/README.md)** — viewing PrelimBreps in usdview: the launcher, requirements and display modes.
 - **[README.md](README.md)** — top-level repo usage.
+- **[BUILDING.md](BUILDING.md)** — building, testing and running the tools from source.
 
 ## Agent Conventions in This Repo
 
 - Single source of truth for agent docs is **`AGENTS.md`** plus **`.agents/`**.
 - When adding a new operation guide, follow the existing guide structure and link it from `.agents/operations/INDEX.md`.
-- When a change fixes a bug listed in `KNOWN_ISSUES.md`, remove its entry in the same change.
+- When a change fixes a bug listed in `KNOWN_ISSUES.md`, remove its entry and add a `CHANGELOG.md` entry in the same change.
+- Add a regression test in the layer that owns the changed behaviour. A fix in `source/SMLib/` gets a `tests/prog_test` case that calls the kernel directly (see [adding tests](tests/prog_test/README.md#source-organization-and-adding-tests) for which file); do not put kernel tests in `SM_API_test` or the Python tests, which cover their own wrappers.
 
 ## Repo-Local Skills
 
 Repo-local agent skills live under **`.agents/skills/`**:
 
+- **[usd-brep-bug-report](.agents/skills/usd-brep-bug-report/SKILL.md)** — verify suspected bugs, check known issues and API usage, validate inputs with the local USD BRep asset validator and SMLib `AssertValid`, and prepare reproductions contained in this repo.
 - **[smlib-python-api-use](.agents/skills/smlib-python-api-use/SKILL.md)** — using the existing `_omni_solid` Python API correctly from scripts, examples, tests, and diagnostics.
 - **[smlib-sm-api-use](.agents/skills/smlib-sm-api-use/SKILL.md)** — using existing native `SmApi*` wrappers, including ownership/status handling and the runnable Boolean/bounds example.
 - **[smlib-python-api-maintain](.agents/skills/smlib-python-api-maintain/SKILL.md)** — stable `_omni_solid` bindings: pybind11, stubs, docstrings, mutation semantics, and binding tests.
 - **[smlib-python-dev-api-maintain](.agents/skills/smlib-python-dev-api-maintain/SKILL.md)** — debugger `_smlib_dev` bindings: loopuse/edgeuse topology, topology pick, Draw extraction, blend primitives, and `tests` facade.
 - **[smlib-sm-api-maintain](.agents/skills/smlib-sm-api-maintain/SKILL.md)** — high-level `SM_API` functions, public headers, wrapper status handling, context/ownership rules, and kernel entrypoints.
-- **[usd-brep-data-author](.agents/skills/usd-brep-data-author/SKILL.md)** — USD BrepArray data author: changing `source/BREP_USD_DATA`, codeless schema metadata, applied API schemas, `UsdBrepRead/Write/Utilities`, and direct Sdf authoring under `SdfChangeBlock`.
-- **[usd-brep-schema](.agents/skills/usd-brep-schema/SKILL.md)** — schema-first BrepArray questions, asset compliance checks, validator/implementation drift audits, and schema-driven reader/writer/translator tests.
-- **[smlib-brep-model](.agents/skills/smlib-brep-model/SKILL.md)** — source-backed SMLib `SmBrep` model questions, runtime validity and validator audits, topology code/tests, and SMLib/BrepArray translation.
+- **[usd-brep-data-author](.agents/skills/usd-brep-data-author/SKILL.md)** — USD PrelimBrep data author: changing `source/BREP_USD_DATA`, codeless schema metadata, applied API schemas, `UsdBrepRead/Write/Utilities`, and direct Sdf authoring under `SdfChangeBlock`.
+- **[usd-brep-schema](.agents/skills/usd-brep-schema/SKILL.md)** — schema-first PrelimBrep questions, asset compliance checks, validator/implementation drift audits, and schema-driven reader/writer/translator tests.
+- **[smlib-brep-model](.agents/skills/smlib-brep-model/SKILL.md)** — source-backed SMLib `SmBrep` model questions, runtime validity and validator audits, topology code/tests, and SMLib/PrelimBrep translation.
 - **[usd-brep-occt-translation](.agents/skills/usd-brep-occt-translation/SKILL.md)** — OCCT `.brep` import/export workflow: exact geometry, parameter ranges, topology orientation, periodic seams, pcurves, tolerances, component preservation, and round-trip validation.
 - **[smlib-kernel-operations](.agents/skills/smlib-kernel-operations/SKILL.md)** — diagnosing failed or incorrect geometry operations across `_omni_solid`, `SM_API`, and `source/SMLib`.
 - **[smlib-kernel-solvers](.agents/skills/smlib-kernel-solvers/SKILL.md)** — global/local solver traversal, convergence, subdivision, solution identity, tangency, and singularity internals.

@@ -16,9 +16,11 @@ except ImportError:
 
 EXPECTED_PROG_TEST_SUITES = (
     "topology",
+    "healing",
     "booleans",
     "offset",
     "fillets",
+    "defeature",
     "local-ops",
     "sweeps",
     "primitives",

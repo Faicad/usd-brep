@@ -1,24 +1,24 @@
 ---
 name: usd-brep-schema
-description: "Use for questions, asset compliance checks, validator drift audits, and code or tests involving the proposed OmniSolid USD BrepArray schema."
+description: "Use for questions, asset compliance checks, validator drift audits, and code or tests involving the proposed OmniSolid USD PrelimBrep schema."
 ---
 
 <!-- SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# USD BrepArray Schema
+# USD PrelimBrep Schema
 
 ## Purpose
 
-Use the authoritative `source/schema/omniSolid/resources/schema.usda` schema to reason about BrepArray. Keep schema-defined correctness separate from implementation policy.
+Use the authoritative `source/schema/omniSolid/resources/schema.usda` schema to reason about PrelimBrep. Keep schema-defined correctness separate from implementation policy.
 
-Use this skill to answer schema questions with source references, verify authored USD assets, audit schema and validator drift, and develop BrepArray readers, writers, validators, tests, and translators. Its scope is the proposed OmniSolid USD representation; runtime SMLib BRep rules must be established separately.
+Use this skill to answer schema questions with source references, verify authored USD assets, audit schema and validator drift, and develop PrelimBrep readers, writers, validators, tests, and translators. Its scope is the proposed OmniSolid USD representation; runtime SMLib BRep rules must be established separately.
 
 ## Workflow
 
 Use this sequence for every task, then continue with the matching question, asset, drift, or development section.
 
-1. Work from the `solidmodeling` repository root and record its commit and working tree state. Do not pull or switch branches over local work.
+1. Work from the usd-brep repository root and record its commit and working tree state. Do not pull or switch branches over local work.
 2. Read `source/schema/omniSolid/resources/schema.usda` as the normative source.
 3. Treat design documents and comments outside that layer only as rationale. If they conflict with `schema.usda`, follow `schema.usda` and report the conflict.
 4. Treat generated schema metadata, serializers, utilities, validators, examples, and tests as implementations that may drift.
@@ -32,13 +32,13 @@ Classify every claimed rule:
 - **Schema/implementation contradiction**: implementation accepts what the schema forbids or rejects what it permits.
 - **Underspecified**: the available schema does not decide the question.
 
-Read [references/schema-contract.md](references/schema-contract.md) before answering detailed schema questions, judging an asset, or writing BrepArray code.
+Read [references/schema-contract.md](references/schema-contract.md) before answering detailed schema questions, judging an asset, or writing PrelimBrep code.
 
 ## Requirements
 
-- Read access to the `solidmodeling` checkout containing the authoritative schema and its consumers.
+- Read access to the usd-brep checkout containing the authoritative schema and its consumers.
 - Python 3 and `pxr.Sdf` to run the bundled schema comparison script. Pass `--usd-python-path` when `pxr` is not on the ambient Python path.
-- Built `solidmodeling` USD and validator dependencies only when running the validator CLI; source-only schema questions do not require a build.
+- Built USD and validator dependencies only when running the validator CLI; source-only schema questions do not require a build.
 
 ## Answer Schema Questions
 
@@ -55,10 +55,10 @@ Do not use the validator's `BA.xxx` text as evidence that a rule is in the schem
 
 Read [references/validation-and-drift.md](references/validation-and-drift.md), then use this order:
 
-1. Confirm the layer opens and identify every authored `BrepArray` prim, including inactive or otherwise non-default prims when relevant.
-2. Confirm the OmniSolid plugin is registered and the intended applied API schemas are recognized. Treat "no BrepArray prims found" as inconclusive, never as a pass.
+1. Confirm the layer opens and identify every authored `PrelimBrep` prim, including inactive or otherwise non-default prims when relevant.
+2. Confirm the OmniSolid plugin is registered and the intended applied API schemas are recognized. Treat "no PrelimBrep prims found" as inconclusive, never as a pass.
 3. Inspect raw `Sdf` property specs when authored types or authorship matter; composed `UsdAttribute` views can inherit schema types and hide a bad raw declaration.
-4. Run `tools/brep_validator_cli/validate_usd.sh <asset>` from `solidmodeling` when its built dependencies are available.
+4. Run `tools/brep_usdschema_validator_cli/validate_usd.sh <asset>` from the repository root when its built dependencies are available.
 5. Reclassify every validator issue against the authoritative schema: schema violation, derived-invariant violation, policy finding, contradiction, or underspecified.
 6. Manually cover explicit schema clauses not exercised by the validator.
 7. Report the exact scope checked. Do not claim full compliance from parsing, schema recognition, a zero-exit validator run, or round-trip success alone.
@@ -84,7 +84,7 @@ python3 .agents/skills/usd-brep-schema/scripts/compare_schema_layers.py \
 
 For validator drift:
 
-1. Start at `BrepArrayRequirements` and the corresponding `_validate_*` implementation in `tools/brep_validator/brep_validator.py`.
+1. Start at `BrepRequirements` and the corresponding `_validate_*` implementation in `tools/brep_usdschema_validator/brep_usdschema_validator.py`.
 2. Cite the authoritative schema clause that supports the check.
 3. If multiple clauses imply the check, write the derivation.
 4. If no clause supports it, label it policy rather than compliance.
@@ -128,8 +128,8 @@ Choose the owning layer before editing:
 | Kernel-to-USD conversion | `source/BREP_SM_USD/` |
 | Staged authoring | `source/BREP_STAGING/` |
 | Schema-level iterators/evaluation/topology | `source/USD_BREP_UTILS/` |
-| Compliance validator | `tools/brep_validator/` |
-| Validator fixtures/tests | `TestFiles/brep_validator/`, `tools/brep_validator_test/` |
+| Compliance validator | `tools/brep_usdschema_validator/` |
+| Validator fixtures/tests | `TestFiles/usd_validator_TestFiles/`, `tools/brep_usdschema_validator_test/` |
 
 For each behavior change:
 
@@ -138,7 +138,7 @@ For each behavior change:
 3. Add a positive boundary test for allowed data and a negative test for each explicit prohibition.
 4. Add a drift test when validator or consumer behavior previously disagreed with the schema.
 5. Test raw authoring, composed reading, and round-trip behavior separately when each is in scope.
-6. Use per-Brep `brep:intersectTol3d` for topology/geometry agreement where the schema assigns it meaning; document any independent numerical epsilon as implementation policy.
+6. Use the prim's `brep:intersectTol3d` for topology/geometry agreement where the schema assigns it meaning; document any independent numerical epsilon as implementation policy.
 
 ## Example Requests
 
@@ -146,7 +146,7 @@ For each behavior change:
 Use $usd-brep-schema to explain whether one edge may have more than two edge uses and cite the governing schema properties.
 Use $usd-brep-schema to check this USDA fixture and separate schema violations from validator policy findings.
 Use $usd-brep-schema to determine whether BA.590 is supported by schema.usda or represents validator drift.
-Use $usd-brep-schema to design positive, negative, and round-trip tests for a BrepArray NURBS writer.
+Use $usd-brep-schema to design positive, negative, and round-trip tests for a PrelimBrep NURBS writer.
 ```
 
 ## Limitations
@@ -159,7 +159,7 @@ Use $usd-brep-schema to design positive, negative, and round-trip tests for a Br
 ## Guardrails
 
 - Do not treat example assets as compliant fixtures without checking them against the authoritative schema.
-- Do not treat schema registration or API application tests as semantic validation of BrepArray data.
+- Do not treat schema registration or API application tests as semantic validation of PrelimBrep data.
 - Do not treat a validator test as a positive conformance test unless it asserts that the issue set is empty.
 - Do not equate generated schema data, `plugInfo.json`, or C++ tokens with the authoritative source without comparing them.
 - Do not silently normalize radians to degrees, pre-weight NURBS control points, reorder ellipse radii, or add hidden line/plane scale factors.
@@ -170,7 +170,7 @@ Use $usd-brep-schema to design positive, negative, and round-trip tests for a Br
 | Symptom | Likely cause | Resolution |
 |---|---|---|
 | `Could not import pxr.Sdf` | The USD Python package is not on the active Python path. | Pass `--usd-python-path <USD_ROOT>/lib/python` or enter the repository USD environment. |
-| The validator reports no BrepArray prims | The plugin is not registered, the traversal omitted relevant prims, or the asset contains none. | Verify plugin registration and inspect raw `Sdf` prim specs; report the result as inconclusive until discovery is complete. |
+| The validator reports no PrelimBrep prims | The plugin is not registered, the traversal omitted relevant prims, or the asset contains none. | Verify plugin registration and inspect raw `Sdf` prim specs; report the result as inconclusive until discovery is complete. |
 | Schema comparison reports a diff | The checkouts differ semantically or represent different revisions. | Record both commits, inspect the normalized unified diff, and classify the drift before changing either schema copy. |
 | Validator success conflicts with manual review | The validator has a coverage gap or reads a composed view that hides raw authorship. | Cite the uncovered schema clause, add a minimal fixture, and report validator drift separately from asset compliance. |
 

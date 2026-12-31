@@ -35,12 +35,12 @@ In prose: the SMLib stack builds geometry from **analytic primitives** and **fre
 
 All geometry is built in-process through the SMLib stack — the `SMLib` kernel, the `SM_API`
 C-style C++ wrapper, and the `_omni_solid` Python bindings (`source/SmPyLib/`). USD only touches
-the pipeline at the **very end** to publish the finished polygon meshes. **No `BrepArray` prims in
+the pipeline at the **very end** to publish the finished polygon meshes. **No `PrelimBrep` prims in
 the output**.
 
 Description: `SMLib` is the NURBS/BRep kernel; `SM_API` exposes it as a stable C-style C++ API;
 `_omni_solid` wraps that API for Python. From the agent's point of view, everything geometric is a
-call on `_omni_solid` (imported as `sm`). The `BREP_SM_USD` round-trip through USD `BrepArray`
+call on `_omni_solid` (imported as `sm`). The `BREP_SM_USD` round-trip through USD `PrelimBrep`
 prims adds latency and normalizes representation: per-entity effective tolerances collapse to one
 per-BRep intersection-tolerance value derived from the maximum effective topology zone tolerance;
 edge and wire curves are exported as NURBS; selected analytic face surfaces are preserved; and
@@ -132,9 +132,9 @@ Three things make this portable:
 
 The snippet below is the core of `tools/scripts/example_generate_asset.py`, trimmed for readability. Prefer copying that file directly — it has the complete CLI, argument parsing, optional screenshot, and the platform/config-aware environment setup.
 
-Run commands from the repository root after completing the [source build](../../README.md#build-it).
+Run commands from the repository root after completing the [source build](../../BUILDING.md#build-it).
 Install `uv`; the commands use the Python 3.12 environment and rendering dependencies
-in [pyproject.toml](../../pyproject.toml), as in the [GUI workflow](../../README.md#run-the-python-gui).
+in [pyproject.toml](../../pyproject.toml), as in the [GUI workflow](../../BUILDING.md#run-the-python-gui).
 For custom scripts, include the [runtime environment boilerplate](#4-runtime-environment-boilerplate).
 
 On Linux, set the native library paths before starting Python. For a release build
@@ -185,7 +185,8 @@ def tessellate(parts, **overrides):
     # Library defaults unless overridden, e.g. chord_height_tolerance=...
     for p in parts:
         pb = sm.tessellate(p["brep"], **overrides)
-        p["mesh"] = pb.to_mesh_arrays()
+        # Face-varying normals keep CAD edges sharp; averaged vertex normals blend across them.
+        p["mesh"] = pb.to_mesh_arrays(face_varying_normals=True)
 
 # 4. Write a single mesh-only USDA
 def write_usda(parts, out_path, root="/Asset"):
@@ -216,9 +217,9 @@ def write_usda(parts, out_path, root="/Asset"):
         m.CreateFaceVertexIndicesAttr(Vt.IntArray(indices))
 
         normals = mesh.get("normals")
-        if normals and len(normals) == len(pts):
+        if normals and len(normals) == len(indices):
             m.CreateNormalsAttr(Vt.Vec3fArray([Gf.Vec3f(*n) for n in normals]))
-            m.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+            m.SetNormalsInterpolation(UsdGeom.Tokens.faceVarying)
 
         m.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
 
@@ -358,7 +359,7 @@ Rationale: validates that the asset behaves correctly in the runtime a downstrea
 - Root prim path: `/<AssetName>` (e.g. `/Robot`), default prim set to that root xform.
 - Per-part prim paths: `/<AssetName>/<part_name>`.
 - For reference scoring, give each mesh a stable custom `asset:kind` token describing its semantic role (for example `wheel` or `sensor`); do not use prim paths as semantic identifiers.
-- One `UsdGeom.Mesh` per part. No `BrepArray`, no instancing (unless the asset is large enough that instancing is worth the complexity).
+- One `UsdGeom.Mesh` per part. No `PrelimBrep`, no instancing (unless the asset is large enough that instancing is worth the complexity).
 - `primvars:displayColor` is optional; omit it when the consumer assigns materials or a default display color.
 
 ---
@@ -394,7 +395,7 @@ Positive actions first, prohibitions last — same ordering as the ground rules 
 - [ ] `stage.SetDefaultPrim(...)` is set to the root xform.
 - [ ] If the asset needs per-part colors in viewers that honor `primvars:displayColor`, set them (constant interpolation is fine for a single color per part); otherwise meshes need not carry color.
 - [ ] A screenshot was generated with `view_usd.py --screenshot` to confirm the asset looks right.
-- [ ] Output `.usda` does not contain `BrepArray` prims.
+- [ ] Output `.usda` does not contain `PrelimBrep` prims.
 - [ ] Every geometric operation goes through `_omni_solid` — no hand-written math.
 
 ---

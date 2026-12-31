@@ -601,7 +601,8 @@ PURPOSE --- Perform a 2D Boolean operation on two Breps
 USAGE NOTES --- 
   Each Brep must have only one surface and it must be a plane
   The planar surfaces from each Brep must lie on the same infinite plane.
-  Kernel failures are returned to the caller without assigning rpResult.
+  NULL or identical operands return SM_ERR_INVALID_INPUT.
+  Failures are returned to the caller without assigning rpResult.
 
 ***********************************************************************/
 SmApiStatus SmApiBoolean2d
@@ -617,6 +618,10 @@ SmApiStatus SmApiBoolean2d
   SmBrep*& rpResult                      ///< [out]: Resulting SmBrep                                              <br>
 )
 {
+  // Not SmApiValidateBooleanOperands: it clears rpResult, which this API leaves unchanged on failure.
+  if( pBrep1 == NULL || pBrep2 == NULL || pBrep1 == pBrep2 )
+    return SM_ERR_INVALID_INPUT;
+
 #if SM_DEBUG_CODE
   SmBoolean bDebugMe = FALSE;
   if(bDebugMe)
@@ -1127,7 +1132,7 @@ USAGE NOTES ---
 ***********************************************************************/
 SmApiStatus SmApiStitch
 (
-    SmBrep* pBrep                          ///< [in ]: Pointer to brep                                             <br>
+    SmBrep* pBrep                          ///< [in/out]: Pointer to brep                                          <br>
 )
 {
   if(pBrep == NULL)
@@ -1156,8 +1161,8 @@ USAGE NOTES ---
 ***********************************************************************/
 SmApiStatus SmApiStitch
 (
-    SmBrep* pBrep,                     ///< [in ]: Pointer to brep                                             <br>
-    SmFace* pFaceToStitch             ///< [in ]: Pointer to curve to project                                 <br>
+    SmBrep* pBrep,                     ///< [in/out]: Pointer to brep                                          <br>
+    SmFace* pFaceToStitch             ///< [in ]: Face of pBrep to stitch to the rest of pBrep                <br>
 )
 {
   if(pBrep == NULL || pFaceToStitch == NULL )
@@ -1318,6 +1323,8 @@ SmApiStatus SmApiCreateDraftSweep
 )
 {
     rpResult = NULL;
+    if( rCurvesToSweep.IsEmpty() )
+        return SM_ERR_INVALID_INPUT;
 
 #if SM_DEBUG_CODE
   SmBoolean bDebugMe = FALSE;
@@ -1438,6 +1445,19 @@ SmApiStatus SmApiCreateSweepAlongPlanarPath
 
     SmBrep* pBrep = NULL;
     double dTol = SM_ZONE_TOL_3D;
+
+    // The kernel joins each curve's end to the next curve's start as given;
+    // it does not reorder or reverse curves.
+    SmPoint3d sStart, sEnd;
+    rPathCurves[0]->GetEnds( sStart, sEnd );
+    for( ULONG ii = 1; ii < rPathCurves.GetSize(); ii++ )
+    {
+        SmPoint3d sPrevEnd = sEnd;
+        rPathCurves[ii]->GetEnds( sStart, sEnd );
+        if( sPrevEnd.DistanceBetween( sStart ) > dTol )
+            return SM_ERR_INVALID_INPUT;
+    }
+
     SmBoolean bCapStart = ( iCapEnds & 1 ) ? TRUE : FALSE;
     SmBoolean bCapEnd = ( iCapEnds & 2 ) ? TRUE : FALSE;
 
@@ -2059,6 +2079,9 @@ SmApiStatus SmApiFilletEdges
     if( !pBrep || rEdges.GetSize() < 1 )
         return SM_ERR_INVALID_INPUT;
 
+    if( !SmFilletExecutive::IsRadiusSupported( dRadius, pBrep->GetTolerance() ) )
+        return SM_ERR_INVALID_INPUT;
+
     const SmContext* pContext = SmApiGetOrCreateContext();
 
     SmFilletSurfaceGeneratorType eFSGType = SM_FSG_CIRCULAR;
@@ -2107,6 +2130,10 @@ SmApiStatus SmApiFilletEdgesPerEdge
     if( rRadii.GetSize() != rEdges.GetSize() || rXSectTypes.GetSize() != rEdges.GetSize() )
         return SM_ERR_INVALID_INPUT;
 
+    for( ULONG i = 0; i < rRadii.GetSize(); i++ )
+        if( !SmFilletExecutive::IsRadiusSupported( rRadii[i], pBrep->GetTolerance() ) )
+            return SM_ERR_INVALID_INPUT;
+
     const SmContext* pContext = SmApiGetOrCreateContext();
 
     SmTArray<SmFilletSolverType> sRadiusTypes;
@@ -2150,6 +2177,10 @@ SmApiStatus SmApiVariableRadiusFillet
 )
 {
     if( !pBrep || rEdges.GetSize() < 1 )
+        return SM_ERR_INVALID_INPUT;
+
+    if(    !SmFilletExecutive::IsRadiusSupported( dStartRadius, pBrep->GetTolerance() )
+        || !SmFilletExecutive::IsRadiusSupported( dEndRadius,   pBrep->GetTolerance() ) )
         return SM_ERR_INVALID_INPUT;
 
     const SmContext* pContext = SmApiGetOrCreateContext();
@@ -2227,7 +2258,11 @@ SmApiStatus SmApiSurfaceSurfaceFillet
             pSurface2->GetNaturalUVDomain(), pFace2 );
         if( faceStat != SM_SUCCESS || pFace2 == NULL )
         {
-            if( pTempBrep1 ) { pSurface1->SetOwner( NULL ); delete pTempBrep1; }
+            if( pTempBrep1 )
+            {
+                pSurface1->SetOwner( NULL );
+                delete pTempBrep1;
+            }
             pSurface2->SetOwner( NULL );
             delete pTempBrep2;
             return faceStat != SM_SUCCESS ? faceStat : SM_ERR;
@@ -2311,6 +2346,9 @@ SmApiStatus SmApiSetBevelCorners
 )
 {
     if( !pBrep || rEdges.GetSize() < 1 )
+        return SM_ERR_INVALID_INPUT;
+
+    if( !SmFilletExecutive::IsRadiusSupported( dRadius, pBrep->GetTolerance() ) )
         return SM_ERR_INVALID_INPUT;
 
     const SmContext* pContext = SmApiGetOrCreateContext();
@@ -2419,6 +2457,13 @@ SmApiStatus SmApiShellBrepFull
     if( pWorkingResult == NULL )
         return SM_ERR;
 
+    // The shell of a solid must be a solid.
+    if( pBrep->IsManifoldSolid() && !pWorkingResult->IsManifoldSolid() )
+    {
+        delete pWorkingResult;
+        return SM_ERR;
+    }
+
     rpResult = pWorkingResult;
 
 #ifdef SM_ASSERT_VALID
@@ -2444,6 +2489,8 @@ SmApiStatus SmApiOffsetBrepFull
     SmBrep*& rpResult
 )
 {
+    rpResult = NULL;
+
     if( !pBrep )
         return SM_ERR_INVALID_INPUT;
 
@@ -2452,6 +2499,15 @@ SmApiStatus SmApiOffsetBrepFull
     SER( SmOffsetExecutive::OffsetBrep( *pContext, pBrep, dOffsetDistance,
                                         bDoExtendedOffset, bDoSelfInt,
                                         rpResult ) );
+
+    // The offset of a solid must be a solid, unless bDoSelfInt is off and it keeps
+    // overlapping faces.
+    if( bDoSelfInt && rpResult && pBrep->IsManifoldSolid() && !rpResult->IsManifoldSolid() )
+    {
+        delete rpResult;
+        rpResult = NULL;
+        return SM_ERR;
+    }
 
 #ifdef SM_ASSERT_VALID
     if( rpResult )

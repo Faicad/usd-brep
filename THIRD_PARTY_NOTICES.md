@@ -10,9 +10,11 @@ copyright notices, attribution statements, and license texts for those component
 provided below.
 
 The list of components below is generated from the build-time and run-time dependencies
-declared in `deps/target-deps.packman.xml` and `deps/target-deps-python.packman.xml`. The release
-package also ships, in `PACKAGE-LICENSES/OpenUSD/`, the license texts that the OpenUSD package
-provides for the third-party components it bundles.
+declared in `deps/target-deps-usd-26.08.packman.xml`, `deps/target-deps-usd-25.11.packman.xml`
+and `deps/target-deps-python.packman.xml`. Release packages are built against OpenUSD 26.08 and
+25.11, and the OpenUSD version is in each package's name. Entries describe the 26.08 packages
+unless they say otherwise. Each release package also ships, in `PACKAGE-LICENSES/OpenUSD/`, the
+license texts that its OpenUSD package provides for the third-party components its runtime uses.
 
 ---
 
@@ -20,7 +22,7 @@ provides for the third-party components it bundles.
 
 ## Pixar Animation Studios - OpenUSD - Tomorrow Open Source Technology License 1.0
 
-Component: `usd-${config}` (version 25.11)
+Component: `openusd` (version 26.08; version 25.11 in the 25.11 packages)
 
 Attribution Statements: USD BRep links against OpenUSD shared libraries and uses
 its C++ and Python APIs for USD import/export, traversal, schema integration, and
@@ -28,7 +30,7 @@ mesh/BRep data exchange. Source code is available at https://github.com/PixarAni
 The full upstream `LICENSE.txt` (which also enumerates the OSS components bundled inside
 OpenUSD itself, e.g. RapidJSON, double-conversion, OpenEXR/Half, libdeflate, LZ4, stb,
 pugixml, pbrt, Draco, Roboto fonts, Spirv Reflect, khrplatform.h, Tessil robin-map,
-CLI11, PEGTL, LibAvif, libaom, boost, etc.) is the authoritative source for those
+CLI11, PEGTL, boost, etc.) is the authoritative source for those
 embedded notices.
 
 License Text(https://github.com/PixarAnimationStudios/OpenUSD/blob/release/LICENSE.txt)
@@ -60,7 +62,7 @@ TOMORROW OPEN SOURCE TECHNOLOGY LICENSE 1.0
 (See the upstream LICENSE.txt linked above for the full, unabridged text.)
 ```
 
-NOTICE (https://github.com/PixarAnimationStudios/OpenUSD/blob/v25.11/NOTICE.txt)
+NOTICE (https://github.com/PixarAnimationStudios/OpenUSD/blob/v26.08/NOTICE.txt; the same at v25.11)
 
 ```
 Universal Scene Description
@@ -77,7 +79,7 @@ Pixar (http://www.pixar.com/).
 
 ## Intel Corporation / UXL Foundation - oneTBB (Threading Building Blocks) - Apache License 2.0
 
-Component: `oneTBB` (transitive, bundled with OpenUSD)
+Component: `onetbb` (version 2021.13)
 
 Attribution Statements: USD BRep links against TBB and calls its parallel
 algorithms (e.g. `tbb::parallel_for`, `tbb::parallel_reduce`) directly from C++ source to
@@ -111,14 +113,12 @@ limitations under the License.
 
 ## Inria, Université Bordeaux, Cisco Systems and other contributors - hwloc (Portable Hardware Locality) - BSD 3-Clause License
 
-Component: hwloc (version 2.9.3, built into oneTBB's `tbbbind_2_5.dll` on Windows)
+Component: hwloc (version 2.9.3), which oneTBB's `tbbbind_2_5` library links dynamically
 
-Attribution Statements: oneTBB's `tbbbind_2_5` library, which the Windows release package
-ships in `extraLibs/` and the Windows wheel ships beside its other libraries, has hwloc built
-in. TBB loads it only to bind work to NUMA nodes or core types, which USD BRep does not do.
-On Linux, `libtbbbind_2_5.so` links hwloc dynamically and USD BRep does not ship hwloc.
-Source code is available at https://github.com/open-mpi/hwloc. The full license text is in
-`PACKAGE-LICENSES/OpenUSD/hwloc-COPYING.txt`.
+Attribution Statements: oneTBB's `tbbbind_2_5` library links hwloc dynamically. TBB loads it
+only to bind work to NUMA nodes or core types, which USD BRep does not do, and USD BRep does not
+ship hwloc. Source code is available at https://github.com/open-mpi/hwloc. The full license text
+is in `PACKAGE-LICENSES/OpenUSD/hwloc-LICENSE` in the 25.11 packages.
 
 License Text(https://github.com/open-mpi/hwloc/blob/hwloc-2.9.3/COPYING)
 
@@ -168,14 +168,14 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Contributors to the MaterialX Project / Academy Software Foundation - MaterialX - Apache License 2.0
 
-Component: MaterialX (version 1.39.3, bundled with OpenUSD)
+Component: `materialx` (version 1.39.5; version 1.39.3 in the 25.11 packages)
 
 Attribution Statements: OpenUSD's `usdMtlx` library (MaterialX file and shader support)
 links against the MaterialX shared libraries, so the release package ships them in
-`extraLibs/` with the rest of the OpenUSD runtime. USD BRep does not call MaterialX
-directly. MaterialX's upstream `THIRD-PARTY.md` lists the small libraries it embeds.
+`extraLibs/` with the rest of the OpenUSD runtime; the wheel uses the copies usd-exchange
+installs. USD BRep does not call MaterialX directly. MaterialX's upstream `THIRD-PARTY.md` lists the small libraries it embeds.
 Source code is available at https://github.com/AcademySoftwareFoundation/MaterialX. The
-full license text is in `PACKAGE-LICENSES/OpenUSD/materialx-LICENSE.txt`.
+full license text is in `PACKAGE-LICENSES/OpenUSD/materialx-LICENSE`.
 
 License Text(https://github.com/AcademySoftwareFoundation/MaterialX/blob/main/LICENSE)
 
@@ -203,15 +203,16 @@ limitations under the License.
 
 ## Pixar Animation Studios - OpenSubdiv - Modified Apache 2.0 License
 
-Component: OpenSubdiv (version 3.6.0, bundled with OpenUSD)
+Component: `opensubdiv` (version 3.6.1)
 
-Attribution Statements: The Linux release package ships OpenSubdiv's `libosdCPU` and
-`libosdGPU`, which come with the OpenUSD runtime, in `extraLibs/`. The Windows release package
-and the wheels do not ship them. Source code is available at
+Attribution Statements: OpenUSD's Hydra libraries (`pxOsd`, `hdSt`) use OpenSubdiv to refine
+subdivision surfaces. The Linux release packages ship its `libosdCPU` and `libosdGPU` in
+`extraLibs/` with the rest of the OpenUSD runtime; on Windows, OpenUSD has OpenSubdiv built into
+`usd_pxOsd.dll` and `usd_hdSt.dll`. The wheel does not include it. Source code is available at
 https://github.com/PixarAnimationStudios/OpenSubdiv. The full license text is in
 `PACKAGE-LICENSES/OpenUSD/opensubdiv-LICENSE.txt`.
 
-NOTICE (https://github.com/PixarAnimationStudios/OpenSubdiv/blob/v3_6_0/NOTICE.txt)
+NOTICE (https://github.com/PixarAnimationStudios/OpenSubdiv/blob/v3_6_1/NOTICE.txt; the same at v3_6_0)
 
 ```
 OpenSubdiv
@@ -230,7 +231,7 @@ This product includes software developed at:
 
 ## Python Software Foundation - CPython runtime library - Python Software Foundation License Version 2
 
-Component: `python` (version 3.12.15), the runtime library only
+Component: `python` (version 3.12.16), the runtime library only
 
 Attribution Statements: The bundled OpenUSD libraries link against the CPython runtime
 library, so the release package ships it in `extraLibs/` (`python3.dll` and
@@ -239,12 +240,12 @@ does not ship the Python interpreter or the standard library; consumers supply t
 Python 3.12. The wheel does not ship any part of CPython. CPython incorporates third-party code; its "Licenses and Acknowledgements for
 Incorporated Software" (https://docs.python.org/3.12/license.html) is the authoritative
 source for those notices. On Windows, `python312.dll` also contains HACL*, which that page
-does not list for 3.12; its notice follows this entry. `python312.dll` also has zlib 1.3.2
-built in. On Linux, `libpython3.12.so` also has zlib 1.3.2, bzip2 1.0.8 and liblzma 5.8.3
+does not list for 3.12; its notice follows this entry. `python312.dll` also has zlib 1.4
+built in. On Linux, `libpython3.12.so` also has zlib 1.4, bzip2 1.0.8 and liblzma 5.8.3
 (XZ Utils) built in. Their license texts are `zlib-LICENSE.txt`, `bzip2-LICENSE.txt` and
 `xz-LICENSE.txt` in `PACKAGE-LICENSES/Python/`.
 Source code is available at https://github.com/python/cpython.
-The full license text is in `PACKAGE-LICENSES/OpenUSD/cpython-LICENSE.txt`.
+The full license text is in `PACKAGE-LICENSES/OpenUSD/cpython-LICENSE`.
 
 License Text (https://docs.python.org/3.12/license.html; CPython's full `LICENSE` file also
 gives the license history and the earlier BeOpen, CNRI and CWI agreements)
@@ -304,14 +305,14 @@ Agreement.
 
 ## INRIA, CMU, Microsoft Corporation and HACL* Contributors - HACL* - MIT License
 
-Component: HACL* (CPython 3.12.15's `Modules/_hacl`, built into `python312.dll` on Windows)
+Component: HACL* (CPython 3.12.16's `Modules/_hacl`, built into `python312.dll` on Windows)
 
 Attribution Statements: CPython's Windows build compiles HACL*'s MD5, SHA-1, SHA-2 and SHA-3
 code into `python312.dll`, which the Windows release package ships in `extraLibs/`. The
 Linux `libpython3.12.so` does not contain it. Source code is available at
 https://github.com/hacl-star/hacl-star.
 
-License Text(https://github.com/python/cpython/blob/v3.12.15/Modules/_hacl/Hacl_Hash_SHA3.c)
+License Text(https://github.com/python/cpython/blob/v3.12.16/Modules/_hacl/Hacl_Hash_SHA3.c)
 
 ```
 MIT License
@@ -408,10 +409,10 @@ Terms: https://openusd.org/release/contributing_supplemental.html
 Component: `usd-validation-nvidia` pip package (provides `usd_validation_nvidia`,
 `omni.asset_validator`, and `omni.capabilities`)
 
-Attribution Statements: Used only by the optional `brep_validator` developer/test
-tooling to run USD asset-validation rules. It is a pure-Python package obtained via
-`pip install usd-validation-nvidia` (not via packman) and is not redistributed with the
-USD BRep product. Distribution: https://pypi.org/project/usd-validation-nvidia/.
+Attribution Statements: An optional dependency that the user installs from PyPI with
+`pip install usd-brep[validation]`; it is not redistributed with the USD BRep product. Only
+the wheel's `brep_usdschema_validator` plugin uses it, to run USD asset-validation rules.
+Distribution: https://pypi.org/project/usd-validation-nvidia/.
 
 License: the package is dual-licensed by content type, as stated in the `LICENSE` file it
 ships: its source code is under the Apache License, Version 2.0 and its
@@ -423,6 +424,38 @@ License Text (source code; https://www.apache.org/licenses/LICENSE-2.0)
 
 ```
 Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+---
+
+## NVIDIA Corporation - usd-exchange - Apache License 2.0
+
+Component: `usd-exchange` pip package, version 3.1.0 (provides `usdex`, `pxr`, and the
+OpenUSD runtime libraries in `usd_exchange.libs`)
+
+Attribution Statements: The `usd-brep` wheel depends on `usd-exchange==3.1.0` and runs on
+its OpenUSD runtime (OpenUSD 26.08 with oneTBB and MaterialX) instead of bundling its own.
+pip installs it from PyPI; it is not redistributed with the USD BRep product, and it ships
+the license texts of the components it bundles. Distribution:
+https://pypi.org/project/usd-exchange/. Source code is available at
+https://github.com/NVIDIA-Omniverse/usd-exchange.
+
+License Text (https://www.apache.org/licenses/LICENSE-2.0)
+
+```
+Copyright (c) 2022-2026 NVIDIA CORPORATION & AFFILIATES.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -520,8 +553,8 @@ Transitive dependencies, by declared license:
 
 # Notes
 
-* This file enumerates the packages declared in `deps/target-deps.packman.xml` and
-  `deps/target-deps-python.packman.xml`.
+* This file enumerates the packages declared in `deps/target-deps-usd-26.08.packman.xml`,
+  `deps/target-deps-usd-25.11.packman.xml` and `deps/target-deps-python.packman.xml`.
   Build-host-only and developer tooling dependencies (`deps/host-deps.packman.xml`,
   `deps/repo-deps.packman.xml`, and the optional `deps/repo-deps-nv.packman.xml`
   side-car) are not included here because they are not redistributed with the product.
@@ -530,14 +563,17 @@ Transitive dependencies, by declared license:
   rather than under this repository's primary license. See `LICENSE` and the entry above
   for the full text.
 * The `usd-validation-nvidia` entry above is another exception: it is not a packman
-  dependency but a pip package used solely by the optional `brep_validator` dev/test
-  tooling. It is listed for completeness and is likewise not redistributed with the product.
+  dependency but an optional pip dependency of the wheel that the user installs. It is not
+  redistributed with the product.
+* The `usd-exchange` entry above is an exception of the same kind: it is not a packman
+  dependency but the pip package the wheel depends on for its OpenUSD runtime. It is listed
+  for completeness and is likewise not redistributed with the product.
 * The optional GUI developer-tool entry above is a further exception of the same kind: the
   packages come from PyPI via `uv.lock`, not from packman, and are not redistributed with
   the product.
-* The OpenUSD package bundles further third-party libraries that the release package ships
-  in `extraLibs/` (on Linux, for example, Alembic, Imath, OpenSubdiv and zlib). Their license
-  texts are in `PACKAGE-LICENSES/OpenUSD/`, copied from the OpenUSD package.
+* `PACKAGE-LICENSES/OpenUSD/` holds the license texts the OpenUSD package provides for the
+  components its runtime uses (oneTBB, MaterialX, OpenSubdiv, CPython, pybind11 and
+  others), copied from that package.
 * For each NVIDIA-distributed package above, the canonical and most up-to-date
   copyright, license, and embedded third-party notices are the ones shipped
   inside that package (typically as `LICENSE`, `LICENSE.txt`, or `THIRD_PARTY_NOTICES`).

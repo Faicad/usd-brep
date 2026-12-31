@@ -7,6 +7,7 @@
 **********************************************************************/
 
 #include "StdAfx.h"
+#include <unordered_set>
 
 #include <SmOffsetExecutive.h>
 #include <SmSurfaceCache.h>
@@ -99,7 +100,8 @@ NOTES:
 ***********************************************************************/
 SmStatus SmOffsetExecutive::OffsetBrep
   (const SmContext & crContext,
-   SmBrep *pBrep,               // in : Will be consumed in creation of offset brep.
+   SmBrep *pBrep,               // i/o: Not deleted or reshaped, but left edit-enabled
+                                //      when bDoExtendedOffset and bDoSelfInt are both TRUE.
    double dOffsetDistance,      // in : Offset distance (negative for insets).
    SmBoolean bDoExtendedOffset, // in : For convex offsets, to close the gap:
                                 //      TRUE = Extend and intersect the two offset faces.
@@ -568,7 +570,7 @@ SmBoolean bDrawFaces = FALSE;
 
 #ifdef SM_DEBUG_CODE
           // draw 
-           if(bDebugMe)
+           if(bDebugMe && sOffsetSurface)
             {
               ULONG di = 0;
 
@@ -1053,6 +1055,48 @@ SmBoolean bDebugMe2 = FALSE;
 } // end SmOffsetExecutive::DoSolidOffset
 
 /*******************************************************************//**
+PURPOSE: Static helper: order edgeuses by their Brep (faces, faceuses,
+   loops, reversed), not by their heap addresses, so that the extended
+   offset gives the same result in every process.
+
+NOTES: Edgeuses not found in crBrep go last, in their input order.
+***********************************************************************/
+static void sm_OrderEdgeusesByBrep
+  (const SmBrep         & crBrep,      // in : Brep that owns the edgeuses
+   SmTArray<SmEdgeuse*> & rEdgeuses)   // i/o: edgeuses to order
+{
+  std::unordered_set<SmEdgeuse*> sUnplaced;
+  for (ULONG ii=0; ii<rEdgeuses.GetSize(); ii++)
+    { sUnplaced.insert(rEdgeuses[ii]); }
+
+  SmTArray<SmEdgeuse*> sBrepOrder, sFaceuseEdgeuses;
+  SmTArray<SmFace*> sFaces;
+  crBrep.GetFaces(sFaces);
+  for (ULONG ii=0; ii<sFaces.GetSize(); ii++)
+    {
+      SmFaceuse *pFaceuses[2] = { NULL, NULL };
+      sFaces[ii]->GetFaceuses(pFaceuses[0], pFaceuses[1]);
+      for (SmFaceuse *pFU : pFaceuses)
+        {
+          if (pFU == NULL) { continue; }
+          pFU->GetEdgeuses(sFaceuseEdgeuses);
+          sBrepOrder.Append(sFaceuseEdgeuses);
+        }
+    }
+
+  SmTArray<SmEdgeuse*> sOrdered;
+  for (ULONG ii=sBrepOrder.GetSize(); ii-- > 0; )
+    {
+      if (sUnplaced.erase(sBrepOrder[ii]) > 0) { sOrdered.Add(sBrepOrder[ii]); }
+    }
+  for (ULONG ii=0; ii<rEdgeuses.GetSize(); ii++)
+    {
+      if (sUnplaced.count(rEdgeuses[ii]) > 0) { sOrdered.Add(rEdgeuses[ii]); }
+    }
+  rEdgeuses = sOrdered;
+} // end sm_OrderEdgeusesByBrep
+
+/*******************************************************************//**
 PURPOSE: This is the main top level method to offset a solid brep
     that extends convex edges instead of making rounded fillets.
 
@@ -1417,6 +1461,7 @@ SmBoolean bDebugMeAll = FALSE ;
   SmTArray<SmEdgeuse*> sOffSetEUS, sRadialEUS;
   SmTArray<SmEdge*>    sNewEdges;
   m_vEUToEU.GetAllFirsts(sOffsetEdgeuses);
+  sm_OrderEdgeusesByBrep(*m_pOriginalBrep, sOffsetEdgeuses);
 
 #ifdef SM_VALIDATE_TOPOLOGY
       m_pOffsetBrep->ValidatePointers();
@@ -2034,6 +2079,47 @@ SmStatus SmOffsetExecutive::ReplaceImplicitOffsets
 
 } // end SmOffsetExecutive::ReplaceImplicitOffsets
 
+// Forget the pairs of a relation whose second is gone (or, with cpLive, is not
+// live). The pointers are only compared, never followed.
+template <class FIRST, class SECOND>
+static void sm_ForgetSeconds(SmRelation<FIRST,SECOND> & rRelation,
+                             const std::unordered_set<SECOND*> & crGone,
+                             const std::unordered_set<SECOND*> * cpLive)
+{
+    SmTArray<SECOND*> sSeconds;
+    rRelation.GetAllSeconds(sSeconds);
+    for (ULONG i=0; i<sSeconds.GetSize(); i++)
+    {
+        SECOND *pSecond = sSeconds[i];
+        if (crGone.count(pSecond) == 0 && (cpLive == NULL || cpLive->count(pSecond) != 0)) { continue; }
+        SmTArray<FIRST*> sFirsts;
+        rRelation.GetFirsts(pSecond, sFirsts);
+        for (ULONG j=0; j<sFirsts.GetSize(); j++)
+        {
+            rRelation.RemovePair(sFirsts[j], pSecond);
+        }
+    }
+}
+
+// Forget the pairs of a relation whose first is gone.
+template <class FIRST, class SECOND>
+static void sm_ForgetFirsts(SmRelation<FIRST,SECOND> & rRelation, const std::unordered_set<FIRST*> & crGone)
+{
+    SmTArray<FIRST*> sFirsts;
+    rRelation.GetAllFirsts(sFirsts);
+    for (ULONG i=0; i<sFirsts.GetSize(); i++)
+    {
+        FIRST *pFirst = sFirsts[i];
+        if (crGone.count(pFirst) == 0) { continue; }
+        SmTArray<SECOND*> sSeconds;
+        rRelation.GetSeconds(pFirst, sSeconds);
+        for (ULONG j=0; j<sSeconds.GetSize(); j++)
+        {
+            rRelation.RemovePair(pFirst, sSeconds[j]);
+        }
+    }
+}
+
 /*******************************************************************//**
 PURPOSE: Remove Excess Faces of the Result by measurement to the original.
 
@@ -2096,8 +2182,49 @@ SmStatus SmOffsetExecutive::RemoveExcessFaces(SmBrep * pResult)
         }
     }
 
+    // The faces about to be removed and their edgeuses, which RemoveFaces deletes
+    std::unordered_set<SmFace*> sGoneFaces;
+    std::unordered_set<SmEdgeuse*> sGone;
+    for (ULONG i=0; i<sDeleteFaces.GetSize(); i++)
+    {
+        sGoneFaces.insert(sDeleteFaces[i]);
+        SmTArray<SmEdge*> sFaceEdges;
+        sDeleteFaces[i]->GetEdges(sFaceEdges);
+        for (ULONG j=0; j<sFaceEdges.GetSize(); j++)
+        {
+            SmTArray<SmEdgeuse*> sUses;
+            sFaceEdges[j]->GetEdgeuses(sUses);
+            for (ULONG kk=0; kk<sUses.GetSize(); kk++)
+            {
+                if (sUses[kk]->GetFace() == sDeleteFaces[i])
+                {
+                    sGone.insert(sUses[kk]);
+                }
+            }
+        }
+    }
+
     // Clean up those faces we have collected.
     pResult->RemoveFaces(sDeleteFaces);   // increments unlocked mark value
+
+    // Forget the deleted faces and edgeuses, so later lookups in the relations (lamina side walls,
+    // PiecewiseMerge) cannot return them. For m_vEUToEU also forget any edgeuse no result edge has.
+    if (!sGoneFaces.empty())
+    {
+        std::unordered_set<SmEdgeuse*> sLive;
+        SmTArray<SmEdge*> sResultEdges;
+        pResult->GetEdges(sResultEdges);
+        for (ULONG i=0; i<sResultEdges.GetSize(); i++)
+        {
+            sResultEdges[i]->GetEdgeuses(sLive);
+        }
+        sm_ForgetSeconds(m_vEUToEU, sGone, &sLive);
+        sm_ForgetSeconds(m_vFUToF, sGoneFaces, (const std::unordered_set<SmFace*> *)NULL);
+        sm_ForgetSeconds(m_vEToF, sGoneFaces, (const std::unordered_set<SmFace*> *)NULL);
+        sm_ForgetSeconds(m_vVToF, sGoneFaces, (const std::unordered_set<SmFace*> *)NULL);
+        sm_ForgetSeconds(m_vBlendToFaces, sGoneFaces, (const std::unordered_set<SmFace*> *)NULL);
+        sm_ForgetFirsts(m_vBlendToFaces, sGoneFaces);
+    }
 
     return SM_SUCCESS;
 
@@ -3557,6 +3684,14 @@ static ULONG lDebugCount = 0 ;
   SmFace* sNewFacesData[32] ;  
   SmTArray<SmFace*> sNewFaces(32, (SmFace**)sNewFacesData) ;
 
+  // on an error before a face could take it, delete the offset surface and clear rSurface;
+  // released where MakeFaceWithCurves takes the surface over (it handles its own failures below)
+  struct SmUntakenSurfaceDelete
+  {
+    SmSurface ** m_ppSurface;
+    ~SmUntakenSurfaceDelete() { if (m_ppSurface && *m_ppSurface) { delete *m_ppSurface; *m_ppSurface = NULL; } }
+  } sCleanSurface = { &rSurface };
+
   // for every offset surface of pFU->GetSurface
       SmSurface          *pOffsetSurf = rSurface;
       const SmContext    *cpContext   = m_pOffsetBrep->GetContext();
@@ -3624,6 +3759,7 @@ static ULONG lDebugCount = 0 ;
           // for plane surfaces p3DCurves are already computed
           // for other surfaces p3DCurves is NULL forcing the call to compute the
           //     offset edges by projecting the UVTrimCurves through the offset surface
+          sCleanSurface.m_ppSurface = NULL;
           if(m_pOffsetBrep->MakeFaceWithCurves( m_pOffsetBrep->GetInfiniteRegion(),  // in : region to contain new topology objects
               sCurveLoops,                         // in : 1 entry per loop, value = loop edge count, 1st entry=outer loop
               p3DCurves,                           // in : opt ordered 3d trimming curves assigned to loops per sLoopEUCounts
@@ -3760,6 +3896,13 @@ static ULONG lDebugCount = 0 ;
               }
             } // end any delete face check
           } // end if MakeFaceWithCurves was successful
+          else if(pNewFace == NULL && pOffsetSurf->GetOwner() == NULL)
+          {
+            // no face took the surface
+            delete pOffsetSurf;
+            pOffsetSurf = NULL;
+            rSurface = NULL;
+          }
         } // end sFaceDomain is smaller than offset Face branch
 
       else  // Need to do a 2D boolean  
@@ -3892,18 +4035,22 @@ static ULONG lDebugCount = 0 ;
 
               // make the offset Face with Curves from intersected Brep
               SmFace *pOffFace = NULL;
-              SER(m_pOffsetBrep->MakeFaceWithCurves(m_pOffsetBrep->GetInfiniteRegion(), // in : region to contain new topology objects
-                                                    sCurveLoops,                        // in : 1 entry per loop, value = loop edge count, 1st entry=outer loop
-                                                    NULL,                               // in : opt ordered 3d trimming curves assigned to loops per sLoopEUCounts 
-                                                    &sUVCurves,                         // in : opt ordered 2d trimming curves assigned to loops per sLoopEUCounts 
-                                                    sCurveOrients,                      // in : associated orients for each trimming curve, SM_OT_SAME or SM_OT_OPPOSITE
-                                                    sLoopPoints,                        // in : Point positions to build SmVertex VertexLoops
-                                                    pOffsetSurf,                        // in : new face->Surface
-                                                    sOffsetDomain,                      // in : domain of Surface used by face
-                                                    pFU->GetOrientation(),              // in : Surface orient, oneof SM_OT_SAME or SM_OT_OPPOSITE
-                                                    pNewRegion,                         // out: New region if any. NULL when building trimmed surfaces, may be NotNULL for solids.
-                                                    pNewShell,                          // out: New shell if any.  Trimmed surfaces always create a new shell.
-                                                    pOffFace ));                         // out: the new face
+              sCleanSurface.m_ppSurface = NULL;
+              SmStatus eFaceStat = m_pOffsetBrep->MakeFaceWithCurves(m_pOffsetBrep->GetInfiniteRegion(), // in : region to contain new topology objects
+                                                                     sCurveLoops,                        // in : 1 entry per loop, value = loop edge count, 1st entry=outer loop
+                                                                     NULL,                               // in : opt ordered 3d trimming curves assigned to loops per sLoopEUCounts 
+                                                                     &sUVCurves,                         // in : opt ordered 2d trimming curves assigned to loops per sLoopEUCounts 
+                                                                     sCurveOrients,                      // in : associated orients for each trimming curve, SM_OT_SAME or SM_OT_OPPOSITE
+                                                                     sLoopPoints,                        // in : Point positions to build SmVertex VertexLoops
+                                                                     pOffsetSurf,                        // in : new face->Surface
+                                                                     sOffsetDomain,                      // in : domain of Surface used by face
+                                                                     pFU->GetOrientation(),              // in : Surface orient, oneof SM_OT_SAME or SM_OT_OPPOSITE
+                                                                     pNewRegion,                         // out: New region if any. NULL when building trimmed surfaces, may be NotNULL for solids.
+                                                                     pNewShell,                          // out: New shell if any.  Trimmed surfaces always create a new shell.
+                                                                     pOffFace );                         // out: the new face
+              if (eFaceStat != SM_SUCCESS && pOffFace == NULL && pOffsetSurf->GetOwner() == NULL)
+                { delete pOffsetSurf; pOffsetSurf = NULL; rSurface = NULL; } // no face took the surface
+              SER(eFaceStat);
               NER( pOffFace );
               sNewFaces.Add( pOffFace );
 
@@ -3924,7 +4071,6 @@ static ULONG lDebugCount = 0 ;
                 }
 #endif // SM_DEBUG_CODE
             }
-          
         } // end Need to do a 2D boolean branch
 
 #ifdef SM_DEBUG_CODE

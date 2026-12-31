@@ -125,6 +125,7 @@ Use `./tests.sh linux-x86_64` for the complete canonical gate. Use the headless 
 ./tests/prog_test/prog_test.sh linux-x86_64 --suite booleans
 ./tests/prog_test/prog_test.sh linux-x86_64 --suite fillets
 ./tests/prog_test/prog_test.sh linux-x86_64 --suite tessellation
+./tests/prog_test/prog_test.sh linux-x86_64 --suite healing
 ```
 
 For changes to `prog_test` itself, do not rely on process success alone. The
@@ -148,10 +149,33 @@ Use these defaults for obvious `source/SMLib/` changes:
 | sweeps | `sweeps` |
 | primitive creation, analytic primitives | `primitives` |
 | tessellation, polybrep, polygon operations | `tessellation` |
-| topology, trimming, BRep import/heal | `topology`, `trimmed-surfaces`, `brep-import` |
+| healer stages, repair properties, repeated healing | `healing`; add `topology` for classification or mutation tracking |
+| topology, trimming, BRep import | `topology`, `healing`, `trimmed-surfaces`, `brep-import` |
 | SSI / surface intersectors | `ssi-analytic`, `ssi-advanced` |
 | CCI / curve intersectors | `cci-advanced` |
 | section / silhouette | `section-advanced`, `silhouette-advanced` |
+
+`topology` includes `smFaceTest.cpp` classification and derived-UV tests as well as
+the direct topology tests in `smTopoTest.cpp`. `healing` runs `smHealTest.cpp` and
+is included in the default run immediately after `topology`. Keep each standalone
+suite independent; do not rely on another suite to prepare its fixtures. See
+[prog_test organization](../../../tests/prog_test/README.md) for placement guidance.
+New tests for `source/SMLib/` changes go in `prog_test`, not `SM_API_test`.
+
+## Windows signed/unsigned checks
+
+For C++ changes, including regressions, inspect the declared types on both sides
+of count/index comparisons. `SmTArray::GetSize()` returns `ULONG`; an expression
+such as `(bExpected ? 2 : 0)` is signed `int`, even though both values are
+nonnegative. Prefer an explicitly typed expected count, such as
+`ULONG lExpectedEdges = bExpected ? 2 : 0;`, and compare against that variable.
+Check arithmetic and conditional expressions as well as loop-variable types;
+do not cast an unsigned count to `int` or suppress the warning to hide a mismatch.
+
+Windows MSVC builds treat C4389/C4018 signed/unsigned warnings as errors. A passing
+Linux build does not establish Windows warning cleanliness. For a reported MSVC
+failure, inspect the actual job diagnostic, fix the operand types, run the focused
+local build/tests, and distinguish those results from Windows CI confirmation.
 
 ## Troubleshooting
 

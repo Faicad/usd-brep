@@ -9,9 +9,13 @@
 #include <SmVertex.h>
 #include <SmEdge.h>
 #include <SmEdgeuse.h>
+#include <SmVertexuse.h>
 #include <SmFace.h>
+#include <SmLoop.h>
 #include <SmLoopuse.h>
 #include <SmRegion.h>
+#include <SmShell.h>
+#include <SmFaceuse.h>
 #include <SmAttribute.h>
 #include <SmCurve.h>
 #include <SmSurface.h>
@@ -23,6 +27,8 @@
 #include <SmTools.h>
 #include <SmPointClass.h>
 #include <SmShape.h>
+#include <vector>
+#include <algorithm>
 
 /*******************************************************************//**
 PURPOSE --- Find the closest point on a brep to a given point
@@ -68,13 +74,94 @@ SmApiStatus SmApiGetClosestPoint
 
 // Count how many sample points of pSample fall strictly inside pTarget's solid
 // material (rInside) vs strictly outside it (rOutside). Samples are pSample's
-// vertices plus one interior point per face; the per-face points add coverage
-// where the vertices are sparse or land on pTarget's boundary (a sphere, for
-// instance, carries only its two pole vertices). SM_PC_REGION covers BOTH the
+// vertices, one interior point per face, and one point on each piece of each
+// edge between its crossings of pTarget's boundary. SM_PC_REGION covers BOTH the
 // solid interior and the exterior/void, so "inside" is SM_PC_REGION with a
 // non-void region; boundary hits count as neither (a shared boundary is not
-// containment).
+// containment), and are counted in rOnBoundary.
 static void sm_CountContainedSamples
+(
+    const SmBrep* pSample,
+    const SmBrep* pTarget,
+    SmZoneTol3d   sZoneTol,
+    int&          rInside,
+    int&          rOutside,
+    int&          rOnBoundary
+)
+{
+    rInside = 0;
+    rOutside = 0;
+    rOnBoundary = 0;
+
+    SmTArray<SmPoint3d> sPts;
+    SmTArray<SmVertex*> sVerts;
+    pSample->GetVertices( sVerts );
+    for( ULONG ii = 0; ii < sVerts.GetSize(); ++ii )
+        sPts.Add( sVerts[ii]->GetPoint() );
+    SmTArray<SmFace*> sFaces;
+    pSample->GetFaces( sFaces );
+    for( ULONG ii = 0; ii < sFaces.GetSize(); ++ii )
+    {
+        SmPoint3d sFacePt;
+        if( sFaces[ii]->CalculateAnInternalPoint( sFacePt ) == SM_SUCCESS )
+            sPts.Add( sFacePt );
+    }
+
+    // One point on each piece of each edge between its crossings of pTarget's
+    // boundary: each piece is wholly inside or outside pTarget.
+    SmTArray<SmEdge*> sEdges;
+    pSample->GetEdges( sEdges );
+    for( ULONG ii = 0; ii < sEdges.GetSize(); ++ii )
+    {
+        const SmCurve* pCurve = sEdges[ii]->GetCurve();
+        const SmExtent1d sIvl = sEdges[ii]->GetInterval();
+        if( pCurve == NULL )
+            continue;
+        std::vector<double> sParams;
+        sParams.push_back( sIvl.GetMin() );
+        SmSolutionArray sXs;
+        if( SmTopologySolver::BrepCurveSolve( pTarget, *pCurve, sIvl, SM_SO_INTERSECT, SM_SR_ALL,
+                (double)sZoneTol, SM_BIG_DOUBLE, NULL, sXs ) == SM_SUCCESS )
+        {
+            for( ULONG kk = 0; kk < sXs.GetSize(); ++kk )
+            {
+                sParams.push_back( sXs[kk].m_vStart[0] );
+                if( sXs[kk].m_eSolutionType == SM_ST_RANGE_OF_VALUES )
+                    sParams.push_back( sXs[kk].m_vEnd[0] );
+            }
+        }
+        sParams.push_back( sIvl.GetMax() );
+        std::sort( sParams.begin(), sParams.end() );
+        for( ULONG kk = 0; kk + 1 < sParams.size(); ++kk )
+        {
+            if( sParams[kk+1] - sParams[kk] <= SM_EFF_ZERO * ( 1.0 + sIvl.GetLength() ) )
+                continue;
+            SmPoint3d sMid;
+            if( pCurve->EvaluatePoint( 0.5 * ( sParams[kk] + sParams[kk+1] ), sMid ) == SM_SUCCESS )
+                sPts.Add( sMid );
+        }
+    }
+
+    for( ULONG ii = 0; ii < sPts.GetSize(); ++ii )
+    {
+        SmPointClassification sPC;
+        if( pTarget->Point3DClassify( sPts[ii], sZoneTol, TRUE, sPC ) != SM_SUCCESS )
+            continue;
+        if( sPC.GetPointClass() == SM_PC_REGION )
+        {
+            SmRegion* pReg = (SmRegion*)sPC.GetObject();
+            if( pReg != NULL && !pReg->IsVoid() )  ++rInside;
+            else                                   ++rOutside;
+        }
+        else if( sPC.GetPointClass() == SM_PC_UNKNOWN ) ++rOutside;
+        else                                            ++rOnBoundary;
+    }
+}
+
+// Count pSample's face sets inside pTarget's solid material (rInside) and not
+// (rOutside), from one face point each; valid only when the boundaries do not
+// meet. Fails if a shell has no face point or its point cannot be classified.
+static SmStatus sm_CountShellsInSolid
 (
     const SmBrep* pSample,
     const SmBrep* pTarget,
@@ -85,44 +172,36 @@ static void sm_CountContainedSamples
 {
     rInside = 0;
     rOutside = 0;
-
-    SmTArray<SmPoint3d> sPts;
-    SmTArray<SmVertex*> sVerts;  pSample->GetVertices( sVerts );
-    for( ULONG ii = 0; ii < sVerts.GetSize(); ++ii )
-        sPts.Add( sVerts[ii]->GetPoint() );
-    SmTArray<SmFace*> sFaces;  pSample->GetFaces( sFaces );
-    for( ULONG ii = 0; ii < sFaces.GetSize(); ++ii )
+    SmTArray<SmShell*> sShells;
+    pSample->GetShells( sShells );
+    SmTArray<SmShell*> sSeen;
+    for( ULONG ii = 0; ii < sShells.GetSize(); ++ii )
     {
-        SmPoint3d sFacePt;
-        if( sFaces[ii]->CalculateAnInternalPoint( sFacePt ) == SM_SUCCESS )
-            sPts.Add( sFacePt );
-    }
-
-    for( ULONG ii = 0; ii < sPts.GetSize(); ++ii )
-    {
-        SmPointClassification sPC;
-        if( pTarget->Point3DClassify( sPts[ii], sZoneTol, FALSE, sPC ) != SM_SUCCESS )
+        // A shell sharing faces with one already seen bounds the same face set; test each set once.
+        SmTArray<SmShell*> sMates;
+        sShells[ii]->GetMatedShells( sMates );
+        SmBoolean bCovered = FALSE;
+        for( ULONG jj = 0; jj < sMates.GetSize() && !bCovered; ++jj )
+            bCovered = sSeen.IsIn( sMates[jj] );
+        sSeen.Add( sShells[ii] );
+        if( bCovered )
             continue;
-        if( sPC.GetPointClass() == SM_PC_REGION )
-        {
-            SmRegion* pReg = (SmRegion*)sPC.GetObject();
-            if( pReg != NULL && !pReg->IsVoid() )  ++rInside;
-            else                                   ++rOutside;
-        }
-        else if( sPC.GetPointClass() == SM_PC_UNKNOWN ) ++rOutside;
+        SmTArray<SmFaceuse*> sFaceuses;
+        sShells[ii]->GetFaceuses( sFaceuses );
+        SmPoint3d sPt;
+        ULONG kk = 0;
+        while( kk < sFaceuses.GetSize() && sFaceuses[kk]->GetFace()->CalculateAnInternalPoint( sPt ) != SM_SUCCESS )
+            ++kk;
+        if( kk == sFaceuses.GetSize() )
+            return SM_ERR;
+        SmPointClassification sPC;
+        SmStatus status = pTarget->Point3DClassify( sPt, sZoneTol, FALSE, sPC );
+        if( status != SM_SUCCESS )
+            return status;
+        SmRegion* pReg = ( sPC.GetPointClass() == SM_PC_REGION ) ? (SmRegion*)sPC.GetObject() : NULL;
+        ++( ( pReg != NULL && !pReg->IsVoid() ) ? rInside : rOutside );
     }
-}
-
-// TRUE if crPt is strictly inside pTarget's solid material.
-static SmBoolean sm_PointInSolid( const SmBrep* pTarget, const SmPoint3d& crPt, SmZoneTol3d sZoneTol )
-{
-    SmPointClassification sPC;
-    if( pTarget->Point3DClassify( crPt, sZoneTol, FALSE, sPC ) != SM_SUCCESS )
-        return FALSE;
-    if( sPC.GetPointClass() != SM_PC_REGION )
-        return FALSE;
-    SmRegion* pReg = (SmRegion*)sPC.GetObject();
-    return ( pReg != NULL && !pReg->IsVoid() ) ? TRUE : FALSE;
+    return ( rInside + rOutside > 0 ) ? SM_SUCCESS : SM_ERR;
 }
 
 
@@ -140,13 +219,17 @@ NOTES ---   Combines the boundary-to-boundary minimum distance (BrepBrepSolve,
     "Contains" means inside the other Brep's solid material.  A Brep lying
     inside a void/cavity region of another is SEPARATE, not contained.
 
-    SEPARATE/A_CONTAINS_B/B_CONTAINS_A is exact: disjoint boundaries mean every
-    point of one Brep shares one classification against the other, so the
-    BrepBrepSolve closest-approach point pair is a sufficient witness.
+    SEPARATE/A_CONTAINS_B/B_CONTAINS_A is exact: when the boundaries do not
+    meet, each shell (connected boundary) lies wholly inside or outside the
+    other Brep, so one point per shell decides. A shell inside the other Brep
+    with a shell outside it (one of two lumps in a box) is INTERPENETRATING,
+    with rdDistance = 0.
 
-    TOUCHING vs INTERPENETRATING still uses vertex/face-point sampling, so an
-    overlap missed by every sample may under-report as TOUCHING. Reliable for
-    typical CAD assemblies.
+    TOUCHING vs INTERPENETRATING samples vertices, face points and edge pieces,
+    so an overlap that no edge crosses and no sample lands in may under-report
+    as TOUCHING. Coincident Breps (a duplicate in place) are INTERPENETRATING:
+    every sample of each lies on the other's boundary, which contact between
+    faces cannot give, since the samples off the shared faces lie outside.
 ***********************************************************************/
 SmApiStatus SmApiBrepRelationship
 (
@@ -172,36 +255,30 @@ SmApiStatus SmApiBrepRelationship
     const double dTol = pBrepA->GetTolerance() + pBrepB->GetTolerance();
     SmZoneTol3d sZoneTol = SmTol::GetZoneTol3d( (const SmContext*)NULL );
 
-    // 2) decide.  rdDistance is the raw surface gap in every arrangement; the
-    // relationship label says what it means (an external gap when SEPARATE, the
-    // wall clearance when one contains the other, 0 when the boundaries meet).
+    // 2) decide.  rdDistance is the raw surface gap; the relationship label says
+    // what it means (an external gap when SEPARATE, the wall clearance when one
+    // contains the other, 0 when the interiors overlap).
     if( dSurfaceDist > dTol )
     {
-        // Disjoint boundaries -> separate or containment.  Classification is
-        // exact via the closest-approach points already computed above (see
-        // docstring), not sampling.
+        // Disjoint boundaries: one point per shell decides (see docstring).
         rdDistance = dSurfaceDist;
 
-        SmPoint3d sPtOnA, sPtOnB;
-        if( sSolutions[0].GetPoint( 0, sPtOnA ) == SM_SUCCESS &&
-            sSolutions[0].GetPoint( 1, sPtOnB ) == SM_SUCCESS )
+        int nBin = 0, nBout = 0, nAin = 0, nAout = 0;
+        if( sm_CountShellsInSolid( pBrepB, pBrepA, sZoneTol, nBin, nBout ) != SM_SUCCESS ||   // B's shells vs A
+            sm_CountShellsInSolid( pBrepA, pBrepB, sZoneTol, nAin, nAout ) != SM_SUCCESS )     // A's shells vs B
         {
-            SmBoolean bBinA = sm_PointInSolid( pBrepA, sPtOnB, sZoneTol );  // B's point vs A
-            SmBoolean bAinB = sm_PointInSolid( pBrepB, sPtOnA, sZoneTol );  // A's point vs B
-
-            if( bBinA )       { rRelationship = 3; }  // A contains B
-            else if( bAinB )  { rRelationship = 4; }  // B contains A
-            else              { rRelationship = 0; }  // separate
+            // Fallback: a shell without a classified face point, use sampling instead.
+            int nBon = 0, nAon = 0;
+            sm_CountContainedSamples( pBrepB, pBrepA, sZoneTol, nBin, nBout, nBon );  // B's points vs A
+            sm_CountContainedSamples( pBrepA, pBrepB, sZoneTol, nAin, nAout, nAon );  // A's points vs B
         }
+        if( nBin == 0 && nAin == 0 )        { rRelationship = 0; }  // separate
+        else if( nBout == 0 && nAin == 0 )  { rRelationship = 3; }  // A contains B
+        else if( nAout == 0 && nBin == 0 )  { rRelationship = 4; }  // B contains A
         else
         {
-            // Fallback: point extraction failed, use sampling instead.
-            int nBin = 0, nBout = 0, nAin = 0, nAout = 0;
-            sm_CountContainedSamples( pBrepB, pBrepA, sZoneTol, nBin, nBout );  // B's points vs A
-            sm_CountContainedSamples( pBrepA, pBrepB, sZoneTol, nAin, nAout );  // A's points vs B
-            if( nBin > 0 && nBout == 0 )       { rRelationship = 3; }  // A contains B
-            else if( nAin > 0 && nAout == 0 )  { rRelationship = 4; }  // B contains A
-            else                               { rRelationship = 0; }  // separate
+            rRelationship = 2;  // interpenetrating
+            rdDistance = 0.0;
         }
     }
     else
@@ -210,10 +287,12 @@ SmApiStatus SmApiBrepRelationship
         // by sampling (heuristic -- see docstring).
         rdDistance = 0.0;
 
-        int nBin = 0, nBout = 0, nAin = 0, nAout = 0;
-        sm_CountContainedSamples( pBrepB, pBrepA, sZoneTol, nBin, nBout );  // B's points vs A
-        sm_CountContainedSamples( pBrepA, pBrepB, sZoneTol, nAin, nAout );  // A's points vs B
+        int nBin = 0, nBout = 0, nAin = 0, nAout = 0, nBon = 0, nAon = 0;
+        sm_CountContainedSamples( pBrepB, pBrepA, sZoneTol, nBin, nBout, nBon );  // B's points vs A
+        sm_CountContainedSamples( pBrepA, pBrepB, sZoneTol, nAin, nAout, nAon );  // A's points vs B
         if( nBin > 0 || nAin > 0 )         { rRelationship = 2; }  // interpenetrating
+        // Every sample of each on the other's boundary: coincident, a duplicate in place.
+        else if( nBout == 0 && nAout == 0 && nBon > 0 && nAon > 0 ) { rRelationship = 2; }
         else                               { rRelationship = 1; }  // touching
     }
     return SM_SUCCESS;
@@ -290,6 +369,30 @@ SmApiStatus SmApiGetFaces
 } // End SmApiGetFaces
 
 /*******************************************************************//**
+PURPOSE --- Get all vertices from a brep
+
+NOTES ---   Returns SM_ERR if the brep has no vertices.
+
+***********************************************************************/
+SmApiStatus SmApiGetVertices
+(
+    SmBrep* pBrep,                          ///< [in ]: Brep to query
+    SmTArray<SmVertex*>& rVertices          ///< [out]: Vertices of brep
+)
+{
+    if( !pBrep )
+        return SM_ERR_INVALID_INPUT;
+
+    pBrep->GetVertices( rVertices );
+
+    if( rVertices.GetSize() == 0 )
+        return SM_ERR;
+
+    return SM_SUCCESS;
+
+} // End SmApiGetVertices
+
+/*******************************************************************//**
 PURPOSE --- Get a face's ordered boundary-edge occurrences, grouped by loop.
 
 NOTES ---   Uses the upward faceuse so the first loop is the outer loop.  Each
@@ -359,6 +462,122 @@ SmApiStatus SmApiFaceGetBoundaryLoops
     return SM_SUCCESS;
 
 } // End SmApiFaceGetBoundaryLoops
+
+/*******************************************************************//**
+PURPOSE --- Adjacency queries: thin wrappers over the SmFace, SmEdge and
+    SmVertex accessors. An empty result is not an error.
+***********************************************************************/
+SmApiStatus SmApiFaceGetEdges
+(
+    const SmFace* pFace,
+    SmTArray<SmEdge*>& rEdges
+)
+{
+    rEdges.ReSet();
+    if( pFace == NULL )
+        return SM_ERR_INVALID_INPUT;
+    pFace->GetEdges( rEdges );
+    return SM_SUCCESS;
+} // End SmApiFaceGetEdges
+
+SmApiStatus SmApiFaceGetVertices
+(
+    const SmFace* pFace,
+    SmTArray<SmVertex*>& rVertices
+)
+{
+    rVertices.ReSet();
+    if( pFace == NULL )
+        return SM_ERR_INVALID_INPUT;
+    pFace->GetVertices( rVertices );
+    return SM_SUCCESS;
+} // End SmApiFaceGetVertices
+
+SmApiStatus SmApiEdgeGetFaces
+(
+    const SmEdge* pEdge,
+    SmTArray<SmFace*>& rFaces
+)
+{
+    rFaces.ReSet();
+    if( pEdge == NULL )
+        return SM_ERR_INVALID_INPUT;
+    pEdge->GetFaces( rFaces );
+    return SM_SUCCESS;
+} // End SmApiEdgeGetFaces
+
+SmApiStatus SmApiEdgeGetVertices
+(
+    const SmEdge* pEdge,
+    SmVertex*& rpStartVertex,
+    SmVertex*& rpEndVertex
+)
+{
+    rpStartVertex = NULL;
+    rpEndVertex = NULL;
+    if( pEdge == NULL )
+        return SM_ERR_INVALID_INPUT;
+    pEdge->GetVertices( rpStartVertex, rpEndVertex );
+    return SM_SUCCESS;
+} // End SmApiEdgeGetVertices
+
+SmApiStatus SmApiVertexGetEdges
+(
+    const SmVertex* pVertex,
+    SmTArray<SmEdge*>& rEdges
+)
+{
+    rEdges.ReSet();
+    if( pVertex == NULL )
+        return SM_ERR_INVALID_INPUT;
+    pVertex->GetEdges( rEdges );
+    return SM_SUCCESS;
+} // End SmApiVertexGetEdges
+
+SmApiStatus SmApiVertexGetFaces
+(
+    const SmVertex* pVertex,
+    SmTArray<SmFace*>& rFaces
+)
+{
+    rFaces.ReSet();
+    if( pVertex == NULL )
+        return SM_ERR_INVALID_INPUT;
+    pVertex->GetFaces( rFaces );
+    return SM_SUCCESS;
+} // End SmApiVertexGetFaces
+
+SmApiStatus SmApiEdgeGetLoopEdges
+(
+    const SmEdge* pEdge,
+    const SmFace* pFace,
+    SmTArray<SmEdge*>& rEdges
+)
+{
+    rEdges.ReSet();
+    if( pEdge == NULL || pFace == NULL )
+        return SM_ERR_INVALID_INPUT;
+    SmLoop* pLoop = pEdge->GetLoopOfFace( pFace );
+    if( pLoop == NULL )
+        return SM_ERR_INVALID_INPUT;
+    pLoop->GetEdges( rEdges );
+    return SM_SUCCESS;
+} // End SmApiEdgeGetLoopEdges
+
+SmApiStatus SmApiEdgeGetTangentEdgeString
+(
+    SmEdge* pEdge,
+    double dAngleTolDeg,
+    SmTArray<SmEdge*>& rEdges,
+    SmTArray<SmOrientType>& rOrientations
+)
+{
+    rEdges.ReSet();
+    rOrientations.ReSet();
+    if( pEdge == NULL || !SM_IS_VALID_DOUBLE( dAngleTolDeg ) || dAngleTolDeg < 0.0 )
+        return SM_ERR_INVALID_INPUT;
+    return pEdge->FindTangentEdgeString( dAngleTolDeg, rEdges, rOrientations );
+} // End SmApiEdgeGetTangentEdgeString
 
 /*******************************************************************//**
 PURPOSE --- Find the edge in a brep closest to a given 3D point
@@ -693,7 +912,7 @@ SmApiStatus SmApiBrepClosestPointAll
 PURPOSE --- Query whether a Brep is a manifold solid.
 
 USAGE NOTES --- A manifold solid has at least two regions, only manifold
-    edges, and no vertex shells.
+    edges, no vertex shells, and a solid (not void) region.
 
     Migrated from SmApiBrep.cpp on the rationale that read-only Brep
     properties belong with the rest of the SmApiQueries surface.
@@ -707,7 +926,9 @@ SmApiStatus SmApiBrepIsManifoldSolid
     if( pBrep == NULL )
         { return SM_ERR_INVALID_INPUT; }
 
-    rbIsManifoldSolid = pBrep->IsManifoldSolid();
+    long lSolids = 0, lVoids = 0;
+    SER( SmApiBrepMaterialCensus( pBrep, lSolids, lVoids ) );
+    rbIsManifoldSolid = pBrep->IsManifoldSolid() && lSolids > 0;
 
     return SM_SUCCESS;
 
@@ -779,21 +1000,24 @@ static SmApiStatus sm_BrepComputePropertiesAbout
     double &                       rdArea,
     double &                       rdVolume,
     double &                       rdMass,
-    SmTArray<SmVector3d> &         rMoments
+    SmTArray<SmVector3d> &         rMoments,
+    ULONG                          lPropertyFlags = SM_PPF_ALL
 )
 {
     rMoments.SetSize(8);
     return pBrep->ComputePreciseProperties( dRelativeAccuracy, crOrigin, crBehavior,
-                                            rdArea, rdVolume, rdMass, rMoments );
+                                            rdArea, rdVolume, rdMass, rMoments, lPropertyFlags );
 }
 
 /*******************************************************************//**
 PURPOSE --- Compute the enclosed volume of a Brep using analytic
     integration over trimmed NURBS boundaries.
 
-USAGE NOTES --- Accuracy is clamped to [1e-8, 1e-1]; non-finite values are
-    rejected.  The Brep should be a closed manifold solid.  Integration uses
-    the bounding-box midpoint and the mass-properties core.
+USAGE NOTES --- Accuracy values tighter than
+    1e-8 are not recommended because roundoff can prevent convergence.
+    Non-finite values are rejected.  The Brep should be a closed manifold
+    solid. Integration uses the bounding-box midpoint and the mass-properties
+    core, integrating the volume only.
 ***********************************************************************/
 SmApiStatus SmApiBrepComputeVolume
 (
@@ -807,8 +1031,6 @@ SmApiStatus SmApiBrepComputeVolume
 
     if( !SM_IS_VALID_DOUBLE( dRelativeAccuracy ) )
         { return SM_ERR_INVALID_INPUT; }
-    if( dRelativeAccuracy < 1.0e-8 ) { dRelativeAccuracy = 1.0e-8; }
-    if( dRelativeAccuracy > 1.0e-1 ) { dRelativeAccuracy = 1.0e-1; }
 
     SmExtent3d sBBox;
     SER( pBrep->CalculateBoundingBox(sBBox) );
@@ -818,7 +1040,7 @@ SmApiStatus SmApiBrepComputeVolume
     SmTArray<SmVector3d> sMoments;
     SER( sm_BrepComputePropertiesAbout( pBrep, dRelativeAccuracy, sBehavior,
                                         sBBox.GetMid(),
-                                        dArea, rdVolume, dMass, sMoments ) );
+                                        dArea, rdVolume, dMass, sMoments, SM_PPF_VOLUME ) );
 
     return SM_SUCCESS;
 
@@ -828,9 +1050,9 @@ SmApiStatus SmApiBrepComputeVolume
 PURPOSE --- Compute the total surface area of a Brep: the sum of its
     trimmed face areas.
 
-USAGE NOTES --- Each face goes through SmApiFaceComputeArea, so the
-    accuracy envelope and per-face orientation handling are the same as
-    for single faces; non-finite accuracy is rejected.  Unlike
+USAGE NOTES --- Each face goes through SmApiFaceComputeArea, so its accuracy
+    guidance and per-face orientation handling are the same as for single
+    faces; non-finite accuracy is rejected.  Unlike
     SmApiBrepComputeMassProperties, the Brep does not have to be a closed
     solid: sheet bodies and open shells are accepted.  A Brep with no
     faces has area 0.
@@ -868,14 +1090,16 @@ SmApiStatus SmApiBrepComputeArea
 PURPOSE --- Compute area, volume, mass, centroid, and the mass moments /
     products of inertia of a Brep about a caller-supplied origin.
 
-USAGE NOTES --- A single ComputePreciseProperties integration about crOrigin.
+USAGE NOTES --- Integrates once about the bounding-box midpoint and shifts
+    the results to crOrigin, which avoids cancellation for a distant origin.
     Moments/products are about axes through crOrigin (parallel to world axes);
-    rCentroid = crOrigin + staticMoment/mass, independent of crOrigin.  For
+    rCentroid is independent of crOrigin.  For
     centroidal inertia, call again passing the returned rCentroid as crOrigin.
-    Accuracy is clamped to [1e-4, 1e-1].  Returns SM_ERR_INVALID_INPUT for a
-    non-finite accuracy/origin, a non-finite / sub-SM_EFF_ZERO density, an
-    SM_AI_MASS_PROPERTIES-attributed input (would override the density), or a
-    non-solid / zero-mass Brep.
+    Accuracy values tighter than 1e-8 are not
+    recommended because roundoff can prevent convergence. Returns
+    SM_ERR_INVALID_INPUT for a non-finite accuracy/origin, a non-finite /
+    sub-SM_EFF_ZERO density, an SM_AI_MASS_PROPERTIES-attributed input (would
+    override the density), or a non-solid / zero-mass Brep.
 ***********************************************************************/
 SmApiStatus SmApiBrepComputeMassProperties
 (
@@ -894,12 +1118,8 @@ SmApiStatus SmApiBrepComputeMassProperties
     if( pBrep == NULL )
         { return SM_ERR_INVALID_INPUT; }
 
-    // Reject non-finite accuracy before clamping (NaN slips past both ordered
-    // comparisons); finite out-of-range values still clamp to [1e-4, 1e-1].
     if( !SM_IS_VALID_DOUBLE( dRelativeAccuracy ) )
         { return SM_ERR_INVALID_INPUT; }
-    if( dRelativeAccuracy < 1.0e-4 ) { dRelativeAccuracy = 1.0e-4; }
-    if( dRelativeAccuracy > 1.0e-1 ) { dRelativeAccuracy = 1.0e-1; }
 
     // The kernel floors any density below SM_EFF_ZERO to 1.0, so a sub-epsilon
     // (or non-positive / non-finite) value would give a misleading unit-density
@@ -936,9 +1156,13 @@ SmApiStatus SmApiBrepComputeMassProperties
 
     SmMassPropertyBehavior sBehavior( dDensity );
 
+    SmExtent3d sBBox;
+    SER( pBrep->CalculateBoundingBox(sBBox) );
+    const SmPoint3d sMid = sBBox.GetMid();
+
     double dArea = 0.0, dVolume = 0.0, dMass = 0.0;
     SmTArray<SmVector3d> sMoments;
-    SER( sm_BrepComputePropertiesAbout( pBrep, dRelativeAccuracy, sBehavior, crOrigin,
+    SER( sm_BrepComputePropertiesAbout( pBrep, dRelativeAccuracy, sBehavior, sMid,
                                         dArea, dVolume, dMass, sMoments ) );
 
     // Reject a degenerate zero/non-finite mass or non-positive volume before
@@ -950,14 +1174,19 @@ SmApiStatus SmApiBrepComputeMassProperties
     rdArea             = dArea;
     rdVolume           = dVolume;
     rdMass             = dMass;
-    // sMoments[4] is the density-weighted static moment about crOrigin; divide
-    // by mass to recover the geometric centroid.
-    rCentroid          = crOrigin + ( sMoments[4] / dMass );
-    // [7] = mass moments of inertia about crOrigin (integral of (y^2+z^2) dm,
-    // ...); [6] = products as raw positive integrals (yz, zx, xy dm), whose
-    // negatives are the inertia-tensor off-diagonals.
-    rMomentsOfInertia  = sMoments[7];
-    rProductsOfInertia = sMoments[6];
+    // sMoments[4] = static moment S about sMid; [7] = moments of inertia
+    // (y^2+z^2, ...); [6] = products (yz, zx, xy) as raw positive integrals.
+    const SmVector3d sS = sMoments[4];
+    // Shift to crOrigin: with d = sMid - crOrigin, the integral of (a+d_a)(b+d_b) dm
+    // gains d_a S_b + d_b S_a + d_a d_b m.
+    const SmVector3d d = sMid - crOrigin;
+    const auto fShift = [&](ULONG a, ULONG b) { return d[a] * sS[b] + d[b] * sS[a] + d[a] * d[b] * dMass; };
+    rMomentsOfInertia  = sMoments[7] + SmVector3d( fShift(1, 1) + fShift(2, 2),
+                                                   fShift(0, 0) + fShift(2, 2),
+                                                   fShift(0, 0) + fShift(1, 1) );
+    rProductsOfInertia = sMoments[6] + SmVector3d( fShift(1, 2), fShift(2, 0), fShift(0, 1) );
+    // Last: rCentroid may alias crOrigin.
+    rCentroid          = sMid + ( sS / dMass );
 
     return SM_SUCCESS;
 
@@ -1028,6 +1257,16 @@ SmApiStatus SmApiBrepCopy
     if( rpResult == NULL )
         { return SM_ERR; }
 
+    // A constructor cannot return a status, so a failed MergeBrep leaves a
+    // non-NULL but incomplete copy; report the failure instead of returning it.
+    const SmStatus sCopyStatus = rpResult->GetCopyStatus();
+    if( sCopyStatus != SM_SUCCESS )
+    {
+        delete rpResult;
+        rpResult = NULL;
+        return sCopyStatus;
+    }
+
     return SM_SUCCESS;
 
 } // End SmApiBrepCopy
@@ -1081,12 +1320,13 @@ static double sm_FaceAreaEstimate( const SmExtent3d & crBBox )
 PURPOSE --- Compute the surface area of a face within its trim
     boundary using numerical integration.
 
-USAGE NOTES --- dRelativeAccuracy is clamped to [1e-4, 1e-1] to match
-    SmApiBrepComputeVolume.  Origin of integration is the face's
-    bounding-box midpoint for numerical conditioning.  The returned
-    area is positive regardless of face orientation -- it is a
-    geometric, not a signed, quantity. Area-only precise integration skips
-    volume and moment components, retaining the area accuracy control.
+USAGE NOTES --- dRelativeAccuracy values
+    tighter than 1e-8 are not recommended because roundoff can prevent
+    convergence. Origin of integration is the face's bounding-box midpoint for
+    numerical conditioning. The returned area is positive regardless of face
+    orientation -- it is a geometric, not a signed, quantity. Area-only
+    precise integration skips volume and moment components, retaining the area
+    accuracy control.
 ***********************************************************************/
 SmApiStatus SmApiFaceComputeArea
 (
@@ -1098,8 +1338,8 @@ SmApiStatus SmApiFaceComputeArea
     if( pFace == NULL )
         { return SM_ERR_INVALID_INPUT; }
 
-    if( dRelativeAccuracy < 1.0e-4 ) { dRelativeAccuracy = 1.0e-4; }
-    if( dRelativeAccuracy > 1.0e-1 ) { dRelativeAccuracy = 1.0e-1; }
+    if( !SM_IS_VALID_DOUBLE( dRelativeAccuracy ) )
+        { return SM_ERR_INVALID_INPUT; }
 
     SmExtent3d sBBox;
     SER( pFace->CalculateBoundingBox( sBBox ) );
@@ -1195,12 +1435,16 @@ USAGE NOTES --- Trim-aware, unlike SmApiSurfaceClosestPoint's
     SmSurface::DropPoint: scopes an SmShape to just this face and runs
     SmTopologySolver::ShapePointSolve (same machinery as
     SmApiGetClosestPoint, restricted to one face).
+    The solver reports a boundary point on an edge or vertex; its UV then
+    comes from that edge's or vertex's use on this face, without building
+    UV trim curves.
 ***********************************************************************/
 SmApiStatus SmApiFaceClosestPoint
 (
     SmFace*           pFace,
     const SmPoint3d & crPoint,
     SmPoint3d &       rClosestPoint,
+    SmPoint2d &       rUV,
     double &          rdDistance
 )
 {
@@ -1235,7 +1479,32 @@ SmApiStatus SmApiFaceClosestPoint
 
     SmSolution& rSol = sSolutions[0];
     rdDistance = rSol.m_vStart.m_dSolutionValue;
-    SER( rSol.GetPoint( 0, rClosestPoint ) );
+    SmPoint3d sParam;
+    SER( rSol.GetPoint( 0, rClosestPoint, &sParam ) );
+
+    SmObject* pObject = rSol.m_apObjects[0];
+    if( pObject == pFace )
+        { rUV.Set( sParam.x, sParam.y ); }
+    else if( pObject != NULL && pObject->IsKindOf( SmEdge_TYPE ) )
+        {
+            SmTArray<SmEdgeuse*> sEdgeuses;
+            SER( ((SmEdge*)pObject)->GetEdgeuses( sEdgeuses, NULL, pFace ) );
+            if( sEdgeuses.GetSize() == 0 )
+                { return SM_ERR; }
+            SmPoint3d  sPoint;
+            SmVector3d sBinormal;
+            SER( sEdgeuses[0]->EvaluateBinormal( sParam.x, TRUE, sPoint, sBinormal, NULL, NULL, &rUV ) );
+        }
+    else if( pObject != NULL && pObject->IsKindOf( SmVertex_TYPE ) )
+        {
+            SmTArray<SmVertexuse*> sVertexuses;
+            ((SmVertex*)pObject)->GetVertexusesOfFace( pFace, sVertexuses );
+            if( sVertexuses.GetSize() == 0 )
+                { return SM_ERR; }
+            SER( sVertexuses[0]->ComputeUVPoint( rUV, FALSE ) );
+        }
+    else
+        { return SM_ERR; }
 
     return SM_SUCCESS;
 
@@ -1259,8 +1528,8 @@ SmApiStatus SmApiFaceComputeCentroid
     if( pFace == NULL )
         { return SM_ERR_INVALID_INPUT; }
 
-    if( dRelativeAccuracy < 1.0e-4 ) { dRelativeAccuracy = 1.0e-4; }
-    if( dRelativeAccuracy > 1.0e-1 ) { dRelativeAccuracy = 1.0e-1; }
+    if( !SM_IS_VALID_DOUBLE( dRelativeAccuracy ) )
+        { return SM_ERR_INVALID_INPUT; }
 
     SmExtent3d sBBox;
     SER( pFace->CalculateBoundingBox( sBBox ) );
@@ -1443,9 +1712,15 @@ SmApiStatus SmApiEdgeClassifyParameter
         SmVertex* pStart = pEdge->GetStartVertex();
         SmVertex* pEnd   = pEdge->GetEndVertex();
         if( pStart && sEvalPt.DistanceBetween( pStart->GetPoint() ) < SmTol::GetZoneTol3d( pStart ) )
-            { rClassification = (int)SM_PC_VERTEX; return SM_SUCCESS; }
+        {
+            rClassification = (int)SM_PC_VERTEX;
+            return SM_SUCCESS;
+        }
         if( pEnd && sEvalPt.DistanceBetween( pEnd->GetPoint() ) < SmTol::GetZoneTol3d( pEnd ) )
-            { rClassification = (int)SM_PC_VERTEX; return SM_SUCCESS; }
+        {
+            rClassification = (int)SM_PC_VERTEX;
+            return SM_SUCCESS;
+        }
     }
 
     SmExtent1d sInterval = pEdge->GetInterval();

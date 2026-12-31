@@ -192,22 +192,28 @@ void bind_cut_project_trim(BoundModule& m)
     m.def("trim_surface_with_3d_curves", [](SmSurface* srf,
                                             std::vector<unsigned long>& curveLoops,
                                             std::vector<SmCurve*>& curves) {
+        if (!srf) throw std::invalid_argument("surface must not be None");
+        SmPyStandaloneCopies standalone;
+        SmSurface* surface = standalone(srf);
         SmTArray<ULONG> loops;
         SmTArray<SmCurve*> carr;
         for (auto v : curveLoops) loops.Add(v);
-        for (auto* c : curves) carr.Add(c);
+        for (auto* c : curves) carr.Add(standalone(c));
+        standalone.release(); // the call takes them even if it fails
         SmBrep* r = nullptr;
-        CHECK_STATUS(SmApiTrimSurfaceWith3dCurves(srf, loops, carr, r));
+        CHECK_STATUS(SmApiTrimSurfaceWith3dCurves(surface, loops, carr, r));
         return r;
     }, py::return_value_policy::reference,
        py::arg("surface"), py::arg("curve_loops"), py::arg("curves"),
        "Consumes: surface, curves; returns new Brep.\n"
        "\n"
        "Trim a standalone surface with 3D curve loops to produce a Brep face body.\n"
+       "A surface or curve that belongs to a Brep (``Face.surface()``,\n"
+       "``Edge.curve()``) is copied, not consumed.\n"
        "\n"
        "Args:\n"
        "    surface: Untrimmed surface to trim. Consumed by the call, even\n"
-       "        if it raises.\n"
+       "        if it raises. ``None`` raises ``ValueError``.\n"
        "    curve_loops: List giving the count of curves in each loop. The\n"
        "        sum of all entries must equal ``len(curves)``. For example,\n"
        "        ``[4, 3]`` means the first four curves form the outer loop\n"
@@ -241,13 +247,15 @@ void bind_cut_project_trim(BoundModule& m)
     }, py::return_value_policy::reference,
        py::arg("object"), py::arg("curve"), py::arg("projection_dir"),
        py::arg("ref_point"), py::arg("trim_type") = SM_TT_KEEP_POINT,
-       "Consumes: object; returns new Brep.\n"
+       "Mutates: object if a Brep, returned as the same handle; a surface is consumed into a new Brep.\n"
        "\n"
        "Project a curve onto an object's faces and trim, keeping or splitting per option.\n"
        "\n"
        "Args:\n"
-       "    object: Brep or standalone surface to trim. Consumed on\n"
-       "        success; see Notes for failure.\n"
+       "    object: Brep or standalone surface to trim. A Brep is trimmed in\n"
+       "        place and returned as the same handle (left in an internal\n"
+       "        edit-enabled state); a surface is consumed and a new Brep is\n"
+       "        returned. See Notes for failure.\n"
        "    curve: B-spline curve to project. Typically a closed loop.\n"
        "    projection_dir: Projection direction as ``(dx, dy, dz)``.\n"
        "    ref_point: Reference point as ``(x, y, z)``. Used only when\n"

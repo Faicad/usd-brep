@@ -179,7 +179,7 @@ SmBrep * SmPrimitiveCreation::CreateCircle
   SmTArray<SmCurve*> sCurves;
   sCurves.Add(pCircle);
   SmFace *pNewFace = NULL ;
-  pBrep->m_bEditingEnabled = TRUE;
+  SmTemporaryChangeValue<SmBoolean> sEditing(pBrep->m_bEditingEnabled, TRUE);
   if (pBrep->CreatePlanarFaceWith3DCurves(pBrep->GetInfiniteRegion(), // in : region to contain newFace - not checked
                                                                       //      NULL for infinite region.
                                           sCurves,                    // in : array of planar curves to bound newFace - curves used by NewEdges
@@ -192,9 +192,8 @@ SmBrep * SmPrimitiveCreation::CreateCircle
 
   //pNewFace->ShrinkGeometry();
 
-  // all done - clear temporary delete objs, reset Brep bit and return
+  // all done - clear temporary delete objs and return
   sCleanup.Clear();
-  pBrep->m_bEditingEnabled = FALSE;
   return pBrep;
 
 } // end SmPrimitiveCreation::CreateCircle
@@ -218,7 +217,7 @@ SmStatus SmPrimitiveCreation::CreateCircle
     // check input
     SM_ASSERT(dRadius > dToleranceOfBrep);
 
-    pBrep->m_bEditingEnabled = TRUE;
+    SmTemporaryChangeValue<SmBoolean> sTemp(pBrep->m_bEditingEnabled, TRUE);
 
     SmCircle* pCircle = NULL;
     SmExtent1d sDomain( 0.0, 360.0 );
@@ -243,7 +242,6 @@ SmStatus SmPrimitiveCreation::CreateCircle
 
     //pNewFace->ShrinkGeometry();
 
-    pBrep->m_bEditingEnabled = FALSE;
     return SM_SUCCESS;
 
 } // end SmPrimitiveCreation::CreateCircle
@@ -281,8 +279,8 @@ SmStatus SmPrimitiveCreation::CreateBox
   SmBSplineSurface * pSurface = NULL;
   SmAxis2Placement   sRefFrame( rRefFrame.GetOrigin() , rRefFrame.GetXAxis(), rRefFrame.GetYAxis() );
 
-  // set m_pBrep for changes
-  pBrep->m_bEditingEnabled = TRUE;
+  // set m_pBrep for changes - the caller's edit mode is restored on every return, including errors
+  SmTemporaryChangeValue<SmBoolean> sChangeEditing(pBrep->m_bEditingEnabled, TRUE);
 
   // 1. Build Base plane using original ref frame, domain:[u=length, v=width]
   SmPlane::CreateCanonical( *pContext, sRefFrame, pPlane );
@@ -291,7 +289,7 @@ SmStatus SmPrimitiveCreation::CreateBox
   SmExtent2d sAnalDomain(sUVMin,sUVMax);
   pSurface = pPlane;
   pSurface->AdjustSTEPUVDomain(sAnalDomain);
-  pBrep->CreateFaceFromSurface( (SmSurface*)pSurface, pSurface->GetSTEPUVDomain(), pFace );
+  SER( pBrep->CreateFaceFromSurface( (SmSurface*)pSurface, pSurface->GetSTEPUVDomain(), pFace ) );
 
   // 2. Build Top plane by translating ref frame to top, domain:[same as BaseFace]
   SmVector3d sZAxis = sRefFrame.GetZAxis();
@@ -301,7 +299,7 @@ SmStatus SmPrimitiveCreation::CreateBox
   SmPlane::CreateCanonical( *pContext, sRefFrame, pPlane );
   pSurface = pPlane;
   pSurface->AdjustSTEPUVDomain(sAnalDomain);
-  pBrep->CreateFaceFromSurface( (SmSurface*)pSurface, pSurface->GetSTEPUVDomain(), pFace );
+  SER( pBrep->CreateFaceFromSurface( (SmSurface*)pSurface, pSurface->GetSTEPUVDomain(), pFace ) );
 
 
   // 3. Build Right plane by flipping ref frame to Y-Z plane, domain:[u=width, v=height]
@@ -311,7 +309,7 @@ SmStatus SmPrimitiveCreation::CreateBox
   sUVMax.Set( dWidth, dHeight );
   sAnalDomain.SetMinMax(sUVMin,sUVMax);
   pSurface->AdjustSTEPUVDomain(sAnalDomain);
-  pBrep->CreateFaceFromSurface( (SmSurface*)pSurface, pSurface->GetSTEPUVDomain(), pFace );
+  SER( pBrep->CreateFaceFromSurface( (SmSurface*)pSurface, pSurface->GetSTEPUVDomain(), pFace ) );
 
   // 4. Build Left plane by translating ref frame to opposite side, domain:[same as Right plane]
   sZAxis = sRefFrame.GetZAxis();
@@ -321,7 +319,7 @@ SmStatus SmPrimitiveCreation::CreateBox
   SmPlane::CreateCanonical( *pContext, sRefFrame, pPlane );
   pSurface = pPlane;
   pSurface->AdjustSTEPUVDomain(sAnalDomain);
-  pBrep->CreateFaceFromSurface( (SmSurface*)pSurface, pSurface->GetSTEPUVDomain(), pFace );
+  SER( pBrep->CreateFaceFromSurface( (SmSurface*)pSurface, pSurface->GetSTEPUVDomain(), pFace ) );
 
 
   // 5. Build Front plane by flipping ref frame to X-Z plane, domain:[u=length, v=height]
@@ -331,7 +329,7 @@ SmStatus SmPrimitiveCreation::CreateBox
   sUVMax.Set( dLength, dHeight );
   sAnalDomain.SetMinMax(sUVMin,sUVMax);
   pSurface->AdjustSTEPUVDomain(sAnalDomain);
-  pBrep->CreateFaceFromSurface( (SmSurface*)pSurface, pSurface->GetSTEPUVDomain(), pFace );
+  SER( pBrep->CreateFaceFromSurface( (SmSurface*)pSurface, pSurface->GetSTEPUVDomain(), pFace ) );
 
   // 6. Build Back plane by translating ref frame to opposite side, domain:[same as Front plane]
   sZAxis = sRefFrame.GetZAxis();
@@ -341,7 +339,7 @@ SmStatus SmPrimitiveCreation::CreateBox
   SmPlane::CreateCanonical( *pContext, sRefFrame, pPlane );
   pSurface = pPlane;
   pSurface->AdjustSTEPUVDomain(sAnalDomain);
-  pBrep->CreateFaceFromSurface( (SmSurface*)pSurface, pSurface->GetSTEPUVDomain(), pFace );
+  SER( pBrep->CreateFaceFromSurface( (SmSurface*)pSurface, pSurface->GetSTEPUVDomain(), pFace ) );
 
 #ifdef SM_DEBUG_CODE
 SmBoolean bDebugMe = FALSE ;
@@ -384,17 +382,69 @@ SmBoolean bDebugMe = FALSE ;
 #endif // SM_DEBUG_CODE
 
   // all done
-  pBrep->m_bEditingEnabled = FALSE;
   return( SM_SUCCESS );
 
 } // end SmPrimitiveCreation::CreateBox
 
 /*******************************************************************//**
+PURPOSE: Create the full-turn cylindrical box with two cylindrical walls
+         and two annular caps.
+
+NOTES: A full turn has no radial end faces. Use the cylinders' circular
+       boundaries instead of fitting arcs through coincident endpoints.
+***********************************************************************/
+static SmStatus sm_CreateFullCylindricalBox
+ (SmRegion               * pRegion,        // in : region to contain the solid
+  double                   dLength,        // in : length along the frame Z axis
+  double                   dInsideRadius,  // in : inside radius
+  double                   dOutsideRadius, // in : outside radius
+  const SmAxis2Placement & crRefFrame)     // in : position and orientation of the solid
+{
+  SmBrep          * pBrep         = pRegion->GetBrep();
+  const SmContext * pContext      = pBrep->GetContext();
+  SmCylinder      * aCylinders[2] = { NULL, NULL };
+  const double      aRadii[2]     = { dOutsideRadius, dInsideRadius };
+  SmExtent2d        sDomain(0.0, 0.0, 360.0, dLength);
+  SmTemporaryChangeValue<SmBoolean> sChangeEditing(pBrep->m_bEditingEnabled, TRUE);
+
+  for (ULONG ii = 0; ii < 2; ii++)
+    {
+      SER(SmCylinder::CreateCanonical(*pContext, crRefFrame, aRadii[ii], aCylinders[ii]));
+      SmObjDelete sCylinderCleanup(aCylinders[ii]);
+      SER(aCylinders[ii]->AdjustSTEPUVDomain(sDomain));
+      SmFace * pFace = NULL;
+      SER(pBrep->CreateFaceFromSurface(aCylinders[ii], aCylinders[ii]->GetNaturalUVDomain(), pFace));
+      sCylinderCleanup.Clear(); // The face now owns its cylinder.
+    }
+
+  for (ULONG ii = 0; ii < 2; ii++)
+    {
+      double          dHeight  = ii == 0 ? 0.0 : dLength;
+      SmBSplineCurve * pOutside = NULL;
+      SmBSplineCurve * pInside  = NULL;
+      SER(aCylinders[0]->CreateIsoParametricCurve(*pContext, SM_SP_V, dHeight, 0.0, pOutside));
+      SmObjDelete sOutsideCleanup(pOutside);
+      SER(aCylinders[1]->CreateIsoParametricCurve(*pContext, SM_SP_V, dHeight, 0.0, pInside));
+      SmObjDelete sInsideCleanup(pInside);
+
+      SmTArray<SmCurve*> sCurves;
+      sCurves.Add(pOutside);
+      sCurves.Add(pInside);
+      SmFace * pFace = NULL;
+      SER(pBrep->CreatePlanarFaceWith3DCurves(pRegion, sCurves, pBrep->GetTolerance(), pFace));
+      sOutsideCleanup.Clear(); // The annular face now owns both boundary curves.
+      sInsideCleanup.Clear();
+    }
+
+  return pBrep->StitchAndOrient();
+}
+
+/*******************************************************************//**
 PURPOSE: Create a cylindrical box solid in the given region of the Brep.
             
-NOTES: The 6-sided box is a piece of a thick walled cylinder centered on
-       the RefFrame z axis and trimed by top and bot planes and
-       start end planes.
+NOTES: For a partial turn, the 6-sided box is a piece of a thick walled
+       cylinder centered on the RefFrame z axis and trimmed by top and
+       bot planes and start and end planes.
 
        The cylindrical box has two cylindrical faces called the inside
        and outside faces whose radii are the inside and outside
@@ -412,6 +462,9 @@ NOTES: The 6-sided box is a piece of a thick walled cylinder centered on
        The End plane also contains the RefFrame Z axis and the ray at EndAngDeg
        from the RefFrame x axis in the XY plane.
 
+       A sweep within SM_EFF_ZERO_DEG of 360 degrees is snapped to a full
+       hollow cylinder, with annular caps and no Start or End plane faces.
+
   If the vertices/edges of the cylindrical box happen to coincide
   with any vertices/edges of the Brep, they will be 
   stitched together (cf SmStitch).
@@ -426,7 +479,8 @@ SmStatus SmPrimitiveCreation::CreateCylindricalBox
   double                   dInsideRadius,  // in : Inside Radius measured from Z Axis, [greater than zero]
   double                   dOutsideRadius, // in : Outside Radius measured from Z Axis, [greater than InsideRadius]
   double                   dStartAngDeg,   // in : Start AngDeg measured from X Axis in YX plane, [-360 to 360]
-  double                   dEndAngDeg,     // in : End   AngDeg measured from X Axis in YX plane, [EndAng-StartAng in range:(0 to 360)]
+  double                   dEndAngDeg,     // in : End angle; sweep in (0,360] with
+                                           //    : dEndAngDeg - dStartAngDeg <= 360, else sweep is rejected
   const SmAxis2Placement & rRefFrame)      // in : Z Axis  = Cylinder centers
                                            //      Origin  = Bot of CylBox
                                            //      XY Axes = Plane of Start and End angles measured from X Axis
@@ -446,7 +500,11 @@ SmStatus SmPrimitiveCreation::CreateCylindricalBox
   SmBoolean bAngDeg = dEndAngDeg > dStartAngDeg + SM_EFF_ZERO;
   AERN_MSG( bAngDeg, SM_ERR_INVALID_INPUT,                                                   _T( "SmPrimitiveCreation::CreateCylindricalBox, EndAngDeg not greater than StartAng - box not made" ) );
   
-  AERN_MSG( SM_IS_CONTAINED_TO_TOL(dEndAngDeg-dStartAngDeg, 0, 360, 0), SM_ERR_INVALID_INPUT, _T("SmPrimitiveCreation::CreateCylindricalBox, EndAngDeg-StartAng not in range:[0 360] - box not made")) ;
+  double dSweepAngleDeg = dEndAngDeg - dStartAngDeg;
+  AERN_MSG( dSweepAngleDeg <= 360.0 + SM_EFF_ZERO_DEG, SM_ERR_INVALID_INPUT,                _T("SmPrimitiveCreation::CreateCylindricalBox, sweep exceeds 360 degrees beyond angular tolerance - box not made")) ;
+
+  if (smos_Fabs(dSweepAngleDeg - 360.0) <= SM_EFF_ZERO_DEG)
+    { return sm_CreateFullCylindricalBox(m_pRegion, dLength, dInsideRadius, dOutsideRadius, rRefFrame); }
 
   // locals
   SmBrep           * pBrep     = m_pRegion->GetBrep();
@@ -503,7 +561,7 @@ SmStatus SmPrimitiveCreation::CreateCylindricalBox
   SmPoint3d sTopOutsideEndPoint   = sBotOutsideEndPoint   + sLengthVec ; 
 
   // set m_pBrep for changes
-  pBrep->m_bEditingEnabled = TRUE;
+  SmTemporaryChangeValue<SmBoolean> sEditing(pBrep->m_bEditingEnabled, TRUE);
 
   // 1. Make and Add BotFace to Brep 
   
@@ -633,10 +691,73 @@ SmBoolean bDebugMe = FALSE ;
 #endif // SM_DEBUG_CODE
 
   // all done
-  pBrep->m_bEditingEnabled = FALSE;
   return( SM_SUCCESS );
 
 } // end SmPrimitiveCreation::CreateCylindricalBox
+
+/*******************************************************************//**
+PURPOSE: Makes a solid in pRegion from a bounded cone or cylinder surface and
+         planar caps at its ends.
+
+NOTES: The Brep takes ownership of pConeSrf, which is deleted on failure.
+***********************************************************************/
+static SmStatus sm_CreateConicSolid
+ (SmRegion * pRegion,      // in : region to contain the solid
+  SmCone   * pConeSrf,     // in : bounded SmCone or SmCylinder
+  double     dBaseRadius,  // in : radius of base
+  double     dTopRadius)   // in : radius of top
+{
+  SmBrep* pBrep = pRegion->GetBrep();
+  const SmContext* cpContext = pBrep->GetContext();
+  SmObjDelete sConeCleanup(pConeSrf);   // free the surface if face creation fails
+
+  SmFace* newFace = NULL;
+  SER(pBrep->CreateFaceFromSurface( (SmSurface*)pConeSrf, pConeSrf->GetNaturalUVDomain(), newFace ));
+  sConeCleanup.Clear();                 // brep now owns the surface
+
+  // Build Caps
+  SmExtent2d sDomain = pConeSrf->GetNaturalUVDomain();
+
+  double dBrepTol = pBrep->GetTolerance();
+
+  // make base face
+  SmFace* pBaseFace = NULL;
+  if( dBaseRadius > dBrepTol ) 
+    {
+      // only make the edge curve for a cap that is built
+      SmBSplineCurve* pBaseEdge = NULL;
+      SER(pConeSrf->CreateIsoParametricCurve(*cpContext, SM_SP_V, sDomain.GetMin().y, 0.0, pBaseEdge));
+      SmTArray <SmCurve*> pCurves;
+      pCurves.Add(pBaseEdge);    
+      SER(pBrep->CreatePlanarFaceWith3DCurves(pRegion,     // in : region to contain newFace - not checked
+                                                       //      NULL for infinite region.
+                                          pCurves,     // in : array of planar curves to bound newFace - curves used by NewEdges
+                                          dBrepTol,    // in : 3d Distance for planarity checks
+                                          pBaseFace )); // out: new face
+    }
+
+  // make top face
+  SmFace* pTopFace = NULL;
+  if( dTopRadius > dBrepTol ) 
+    {
+      SmBSplineCurve* pTopEdge = NULL;
+      SER(pConeSrf->CreateIsoParametricCurve(*cpContext, SM_SP_V, sDomain.GetMax().y, 0.0, pTopEdge));
+      SmTArray <SmCurve*> pCurves;
+      pCurves.Add(pTopEdge);     
+      SER(pBrep->CreatePlanarFaceWith3DCurves(pRegion,    // in : region to contain newFace - not checked
+                                                      //      NULL for infinite region.
+                                          pCurves,    // in : array of planar curves to bound newFace - curves used by NewEdges
+                                          dBrepTol,   // in : 3d Distance for planarity checks
+                                          pTopFace )); // out: new face
+    }
+
+  // if any caps then stitch faces together to form solid
+  if( pBaseFace || pTopFace ) {
+      SER(pBrep->StitchAndOrient());
+  }
+
+  return( SM_SUCCESS );
+} // end sm_CreateConicSolid
 
 /*******************************************************************//**
 PURPOSE: Creates a conic solid in the given region of the Brep.
@@ -652,8 +773,7 @@ SmStatus SmPrimitiveCreation::CreateCone
 {
 
   SmBrep* pBrep = m_pRegion->GetBrep();
-  // Leave edit mode enabled on exit: callers rely on it to keep editing the cone.
-  pBrep->m_bEditingEnabled = TRUE;
+  SmTemporaryChangeValue<SmBoolean> sEditing(pBrep->m_bEditingEnabled, TRUE);
 
   const SmContext* cpContext = pBrep->GetContext();
 
@@ -661,63 +781,45 @@ SmStatus SmPrimitiveCreation::CreateCone
   SmCone* pConeSrf = NULL;
   SER(SmCone::CreateCanonical( *cpContext, rRefFrame, dBaseRadius, dTopRadius, dHeight, pConeSrf ));
   NER(pConeSrf);
-  SmObjDelete sConeCleanup(pConeSrf);   // free the surface if face creation fails
 
-  SmFace* newFace = NULL;
-  SER(pBrep->CreateFaceFromSurface( (SmSurface*)pConeSrf, pConeSrf->GetNaturalUVDomain(), newFace ));
-  sConeCleanup.Clear();                 // brep now owns the surface
+  return sm_CreateConicSolid(m_pRegion, pConeSrf, dBaseRadius, dTopRadius);
+} // end SmPrimitiveCreation::CreateCone
 
-  // Build Caps
-  SmExtent2d sDomain = pConeSrf->GetNaturalUVDomain();
+/*******************************************************************//**
+PURPOSE: Creates a solid cylinder in the given region of the Brep.
 
-  SmBSplineCurve* pBaseEdge = NULL;
-  SER(pConeSrf->CreateIsoParametricCurve(*cpContext, 
-                                     SM_SP_V, 
-                                     sDomain.GetMin().y, 
-                                     0.0, 
-                                     pBaseEdge ));
-  SmBSplineCurve* pTopEdge = NULL;
-  SER(pConeSrf->CreateIsoParametricCurve(*cpContext, 
-                                      SM_SP_V, 
-                                      sDomain.GetMax().y, 
-                                      0.0, 
-                                      pTopEdge ));
- 
-  double dBrepTol = pBrep->GetTolerance();
+NOTES: The base is centred on the frame origin and the axis is its Z axis.
+***********************************************************************/
+SmStatus SmPrimitiveCreation::CreateCylinder
+ (double                   dHeight,        // in : height of result
+  double                   dRadius,        // in : radius of result
+  const SmAxis2Placement & rRefFrame)      // in : position and orientation of result
+{
+  // empty entity maps - m_vMapToSame, m_vMapToHigher, m_vMapFromSame, and m_vMapFromLower
+  InitEntityMaps();
 
-  // make base face
-  SmFace* pBaseFace = NULL;
-  if( dBaseRadius > dBrepTol ) 
-    {
-      SmTArray <SmCurve*> pCurves;
-      pCurves.Add(pBaseEdge);    
-      SER(pBrep->CreatePlanarFaceWith3DCurves(m_pRegion,   // in : region to contain newFace - not checked
-                                                       //      NULL for infinite region.
-                                          pCurves,     // in : array of planar curves to bound newFace - curves used by NewEdges
-                                          dBrepTol,    // in : 3d Distance for planarity checks
-                                          pBaseFace )); // out: new face
-    }
-
-  // make top face
-  SmFace* pTopFace = NULL;
-  if( dTopRadius > dBrepTol ) 
-    {
-      SmTArray <SmCurve*> pCurves;
-      pCurves.Add(pTopEdge);     
-      SER(pBrep->CreatePlanarFaceWith3DCurves(m_pRegion,  // in : region to contain newFace - not checked
-                                                      //      NULL for infinite region.
-                                          pCurves,    // in : array of planar curves to bound newFace - curves used by NewEdges
-                                          dBrepTol,   // in : 3d Distance for planarity checks
-                                          pTopFace )); // out: new face
-    }
-
-  // if any caps then stitch faces together to form solid
-  if( pBaseFace || pTopFace ) {
-      SER(pBrep->StitchAndOrient());
+  if (dHeight < SM_EFF_ZERO) {
+      SER(SM_ERR);
   }
 
+  SmBrep* pBrep = m_pRegion->GetBrep();
+  SmTemporaryChangeValue<SmBoolean> sEditing(pBrep->m_bEditingEnabled, TRUE);
+
+  // CreateCanonical makes an infinite cylinder; bound it to v in [0, dHeight]
+  SmCylinder* pCylinder = NULL;
+  SER(SmCylinder::CreateCanonical( *pBrep->GetContext(), rRefFrame, dRadius, pCylinder ));
+  NER(pCylinder);
+  SmExtent2d sDomain;
+  sDomain.SetMinMax(0.0, 0.0, 360.0, dHeight);
+  if (pCylinder->AdjustSTEPUVDomain(sDomain) != SM_SUCCESS) {
+      delete pCylinder;
+      SER(SM_ERR);
+  }
+
+  SER(sm_CreateConicSolid(m_pRegion, pCylinder, dRadius, dRadius));
+
   return( SM_SUCCESS );
-} // end SmPrimitiveCreation::CreateCone
+} // end SmPrimitiveCreation::CreateCylinder
 
 /*******************************************************************//**
 PURPOSE: Creates a conic solid in the given region of the Brep.
@@ -769,7 +871,16 @@ SmStatus SmPrimitiveCreation::CreateCone
 
   // Construct partial cone
   SmBrep* pBrep = m_pRegion->GetBrep();
-  pBrep->m_bEditingEnabled = TRUE;
+
+  // The sweep cannot build a face from a profile edge shorter than the Brep
+  // tolerance, so reject one here. A zero radius is an apex and has no edge.
+  double dBrepTol = pBrep->GetTolerance();
+  if ( dHeight < dBrepTol ||
+       ( dBaseRadius > 0.0 && dBaseRadius < dBrepTol ) ||
+       ( dTopRadius > 0.0 && dTopRadius < dBrepTol ) )
+    { SER(SM_ERR_INVALID_INPUT); }
+
+  SmTemporaryChangeValue<SmBoolean> sEditing(pBrep->m_bEditingEnabled, TRUE);
 
   const SmContext* cpContext = pBrep->GetContext();
 
@@ -839,8 +950,6 @@ SmStatus SmPrimitiveCreation::CreateCone
   SER(CreateRotationalSweep(a3DCurves, rOrigin, sAxis, 
       dRotAngle, 1, bFullRot ? FALSE : TRUE));
 
-
-  pBrep->m_bEditingEnabled = FALSE;
   return SM_SUCCESS;
 
 } // end SmPrimitiveCreation::CreateCone
@@ -929,7 +1038,7 @@ SmStatus SmPrimitiveCreation::CreateSphere
   */
 
   SmBrep* pBrep = m_pRegion->GetBrep();
-  pBrep->m_bEditingEnabled = TRUE;
+  SmTemporaryChangeValue<SmBoolean> sEditing(pBrep->m_bEditingEnabled, TRUE);
 
   //. convert from degrees to radians
   double dStartAngleRad = dStartAngleDeg * SM_PI / 180.0; 
@@ -979,7 +1088,6 @@ SmStatus SmPrimitiveCreation::CreateSphere
   SER(CreateRotationalSweep(a3DCurves, rOrigin, sAxis, 
       dRotAngle, 1, bFullRot ? FALSE : TRUE));
 
-  pBrep->m_bEditingEnabled = FALSE;
   return SM_SUCCESS;
 } // end SmPrimitiveCreation::CreateSphere
 
@@ -1079,9 +1187,15 @@ SmStatus SmPrimitiveCreation::CreateTorus
   // fails cleanly, which the callers below turn into a graceful error rather than a crash.
 
   SmBrep* pBrep = m_pRegion->GetBrep();
-  pBrep->m_bEditingEnabled = TRUE;
 
-  double dStartAngleRad = dStartAngleDeg * SM_PI / 180.0; 
+  // The sweep cannot build a face from a profile circle smaller than the Brep
+  // tolerance, so reject one here.
+  if ( dMinorRadius < pBrep->GetTolerance() )
+    { SER(SM_ERR_INVALID_INPUT); }
+
+  SmTemporaryChangeValue<SmBoolean> sEditing(pBrep->m_bEditingEnabled, TRUE);
+
+  double dStartAngleRad = dStartAngleDeg * SM_PI / 180.0;
 
   SmVector3d sAxis( rRefFrame.GetZAxis() );
   const SmPoint3d &rOrigin = rRefFrame.GetOriginRef() ;
@@ -1133,7 +1247,6 @@ SmStatus SmPrimitiveCreation::CreateTorus
       dRotAngle, 1, bFullRot ? FALSE : TRUE));
 
 
-  pBrep->m_bEditingEnabled = FALSE;
   return SM_SUCCESS;
 } // end SmPrimitiveCreation::CreateTorus
 
@@ -1157,9 +1270,9 @@ SmStatus SmPrimitiveCreation::CreateLinearSweep(SmTArray<SmCurve*>& cr3DCurves, 
     SmBrep* pBrep = m_pRegion->GetBrep();
     const SmContext* pContext = pBrep->GetContext();
     double dTol = pBrep->GetTolerance();
-    SmExtent2d sAnalDomain(0.0, 0.0, 1.0, dSweepDist);
     SmSurface* pExtSurface = NULL;
 
+    SmTemporaryChangeValue<SmBoolean> sEditing(pBrep->m_bEditingEnabled, TRUE);
     SmTemporaryChangeValue<SmBoolean> sDoingBool(SM_CONST_CAST(SmContext*, pContext)->GetDoingBooleanRef(), TRUE);
     // Memory management:
     // This routine consumes (or deletes) the input curves.
@@ -1193,6 +1306,17 @@ SmStatus SmPrimitiveCreation::CreateLinearSweep(SmTArray<SmCurve*>& cr3DCurves, 
     // and clearing it if we make end caps.
 
     SmObjsDelete<SmCurve*> sCleanInputCurves(&cr3DCurves);
+
+    // Every surface and the end cap use this unit direction and a positive
+    // length, so they meet. A negative distance sweeps against crSweepVec.
+    SmVector3d sSweepDir(crSweepVec);
+    SER(sSweepDir.Unitize());
+    if (dSweepDist < 0.0)
+    {
+        sSweepDir *= -1.0;
+        dSweepDist = -dSweepDist;
+    }
+    SmExtent2d sAnalDomain(0.0, 0.0, 1.0, dSweepDist);
 
 
 #ifdef SM_DEBUG_CODE
@@ -1269,9 +1393,9 @@ SmStatus SmPrimitiveCreation::CreateLinearSweep(SmTArray<SmCurve*>& cr3DCurves, 
             // SMLib requires that SmPlanes be a rectangle
             // Therefore, we check for an orthogonal sweep vector
             // Use the same criterion that is used in the SmPlane constructor:
-            if (smos_Fabs(sLineVector.Dot(crSweepVec)) < SM_EFF_ZERO)
+            if (smos_Fabs(sLineVector.Dot(sSweepDir)) < SM_EFF_ZERO)
             {
-                SmPlane* pPlane = new (*pContext) SmPlane(startPt, sLineVector, crSweepVec, sScale, sDomain);
+                SmPlane* pPlane = new (*pContext) SmPlane(startPt, sLineVector, sSweepDir, sScale, sDomain);
                 if (pPlane != NULL)
                 {
                     pExtSurface = (SmSurface*)pPlane;
@@ -1288,10 +1412,13 @@ SmStatus SmPrimitiveCreation::CreateLinearSweep(SmTArray<SmCurve*>& cr3DCurves, 
             if (dSweepAngleDeg < 360.0 + dTol && dSweepAngleDeg > 360.0 - dTol)
             {
                 SmVector3d zAxis = sFrame.GetZAxis();
-                if (zAxis.IsParallelTo(crSweepVec, 0.5))
+                // A right cylinder only fits if the cap, translated along
+                // sSweepDir, is within tolerance of its far edge.
+                double dCapOffset = dSweepDist * (zAxis * sSweepDir).Length();
+                if (dCapOffset <= dTol)
                 {
                     // If parallel, we still must check if it is opposite
-                    if (crSweepVec.Dot(zAxis) < 0.0)
+                    if (sSweepDir.Dot(zAxis) < 0.0)
                     {
                         sFrame.RotateAboutAxisAtPoint(180 * NL_PI / 180, sFrame.GetOrigin(), sFrame.GetXAxis());
                     }
@@ -1322,7 +1449,7 @@ SmStatus SmPrimitiveCreation::CreateLinearSweep(SmTArray<SmCurve*>& cr3DCurves, 
             SmBSplineCurve* pBSplCopy = SM_CAST_PTR(SmBSplineCurve, pCrvCopy);
             NER(pBSplCopy);
 
-            eStat = SmSurfOfExtrusion::CreateCanonical(*pContext, pBSplCopy, crSweepVec, pSrfExt);
+            eStat = SmSurfOfExtrusion::CreateCanonical(*pContext, pBSplCopy, sSweepDir, pSrfExt);
 
             if (pSrfExt != NULL && eStat == SM_SUCCESS)
             {
@@ -1410,9 +1537,7 @@ SmStatus SmPrimitiveCreation::CreateLinearSweep(SmTArray<SmCurve*>& cr3DCurves, 
         // does it make sense to simply copy and translate the first cap?
 
         // build sweep transform into an SmAxis2Placement object
-        SmVector3d sExtrudeVector(crSweepVec.x, crSweepVec.y, crSweepVec.z);
-        sExtrudeVector.Unitize();
-        sExtrudeVector = sExtrudeVector * dSweepDist;
+        SmVector3d sExtrudeVector = sSweepDir * dSweepDist;
         SmAxis2Placement sTranslate(SmVector3d(0, 0, 0), SmVector3d(1, 0, 0), SmVector3d(0, 1, 0));
         sTranslate.Translate(sExtrudeVector);
         SmTArray<SmCurve*> sEndCurves;
@@ -1476,8 +1601,6 @@ SmStatus SmPrimitiveCreation::CreateLinearSweep(SmTArray<SmCurve*>& cr3DCurves, 
     }
 #endif // SM_DEBUG_CODE
 
-    // all done
-    pBrep->m_bEditingEnabled = FALSE;
     return SM_SUCCESS;
 
 } // end SmPrimitiveCreation::CreateLinearSweep( curves )
@@ -1508,6 +1631,7 @@ SmStatus SmPrimitiveCreation::CreateLinearSweepSimple
   SmExtent2d        sAnalDomain(0.0, 0.0, 1.0, dSweepDist) ;
   SmSurface*        pExtSurface = NULL;
 
+  SmTemporaryChangeValue<SmBoolean> sEditing(pBrep->m_bEditingEnabled, TRUE);
   SmTemporaryChangeValue< SmBoolean > sDoingBool( SM_CONST_CAST(SmContext*, pContext)->GetDoingBooleanRef(), TRUE );
   // Memory management:
   // This routine consumes (or deletes) the input curves.
@@ -1766,8 +1890,6 @@ SmBoolean bDebugMe = FALSE ;
     }
 #endif // SM_DEBUG_CODE
   
-  // all done 
-  pBrep->m_bEditingEnabled = FALSE;
   return SM_SUCCESS;
 
 } // end SmPrimitiveCreation::CreateLinearSweepSimple( curves )
@@ -1788,14 +1910,14 @@ NOTES:
 
    Curve endpoints must have exactly one match (within tolerance of Brep).
 
-   If bCapEnds is set, repetitions need to be 1 (not implemented otherwise).
+   If bCapEnds is set, repetitions must be at least 1; the first and last profiles are capped.
 
    If the Curves do not form closed loops, the capping will fail.
 ***********************************************************************/
 SmStatus SmPrimitiveCreation::CreateLinearSweep
  (SmTArray < SmCurve*> & cr3DCurves,      // in : Must be coplanar - (consumed)
-  const SmVector3d     & crSweepVec,      // in : The sweep vector
-  double                 dSweepDist,      // in : Sweep = SweepDist * SweepVec
+  const SmVector3d     & crSweepVec,      // in : The sweep direction (non-zero; magnitude ignored)
+  double                 dSweepDist,      // in : Sweep = SweepDist * unit(SweepVec)
   ULONG                  nRepetitions,    // in : Number of end to end sweeps
   SmBoolean              bCapEnds,        // in : TRUE = build end caps 
   SmBoolean              bTestContinuity) // in : TRUE = split input curves at C1 discontinuties
@@ -1805,7 +1927,7 @@ SmStatus SmPrimitiveCreation::CreateLinearSweep
   InitEntityMaps();
 
   // See condition in usage notes:
-  if (bCapEnds && nRepetitions != 1) 
+  if (bCapEnds && nRepetitions == 0) 
     { SER(SM_ERR); }
   
   // local context, brep, region, and tolerance values
@@ -1814,7 +1936,7 @@ SmStatus SmPrimitiveCreation::CreateLinearSweep
   double            dTol     = pBrep->GetTolerance();
 
   // prepare Brep for editing
-  pBrep->m_bEditingEnabled = TRUE;
+  SmTemporaryChangeValue< SmBoolean > sEditing(pBrep->m_bEditingEnabled, TRUE);
   SmTemporaryChangeValue< SmBoolean > sDoingBool( SM_CONST_CAST(SmContext*, pContext)->GetDoingBooleanRef(), TRUE );
 
 #ifdef SM_DEBUG_CODE
@@ -1926,13 +2048,8 @@ SmBoolean bDebugMe = FALSE ;
   if ( dSweepDist == 0.0 )
     { return SM_SUCCESS; }
   
-  // make sure sEdges is set for the planar closed-loop case
-  if ( aFaces.GetSize() != 0 )
-    {
-      SmFace *pBaseFace = aFaces[0];
-      pBaseFace->GetEdges(sEdges); 
-    }
-  else // input curves are not coplanar closed-loop case
+  // without planar faces there is nothing to cap
+  if ( aFaces.GetSize() == 0 )
     {
       bCapEnds = FALSE;
     }
@@ -1952,52 +2069,53 @@ SmBoolean bDebugMe = FALSE ;
     }
 #endif // SM_DEBUG_CODE
   
+  // Each step is dSweepDist along the unit direction; a zero vector is rejected.
+  SmVector3d sSweepDir(crSweepVec);
+  SER(sSweepDir.Unitize());
+
   // sweep locals
-  SmTranslationalSweepGeometry sTSG  ( dSweepDist * crSweepVec, dTol ) ;
+  SmTranslationalSweepGeometry sTSG  ( dSweepDist * sSweepDir, dTol ) ;
   SmTopologySweep              sSweep( sTSG ) ;
 
   sSweep.SetTagging( m_lTagID > 0, m_lTagID ) ; 
   sSweep.SetRepetitions( nRepetitions );
   
-  // when asked and it's possible - build end cap faces
+  // when asked and it's possible - build the end cap: the profile moved by every step
   if ( bCapEnds )
     {
-      sSweep.SetDoStitching( FALSE );
+      SmAxis2Placement sStep;
+      SER( sTSG.GetSweepTransform( sStep ) );
+      SmTArray < SmCurve*> sEndCurves;
+      for ( ULONG ii = 0; ii < cr3DCurves.GetSize(); ii++ )
+        {
+          SmCurve *pEndCurve = NULL;
+          SER( cr3DCurves[ii]->Copy( *pContext, pEndCurve ) );
+          for ( ULONG jj = 0; jj < nRepetitions; jj++ )
+            { pEndCurve->Transform( sStep ); }
+          sEndCurves.Add( pEndCurve );
+        }
+      SmTArray < SmFace*> sEndFaces;
+      SER( pBrep->CreatePlanarFacesWith3DCurves( m_pRegion, sEndCurves, dTol, sEndFaces ) );
+      sSweep.SetDoStitching( TRUE ); // stitch the sides to the caps
+    }
 
-      SER( sSweep.DoSweep( pBrep, 
-                           m_pRegion,
-                          &aFaces,     // in : sweep these faces into solids
-                           NULL, 
-                           NULL, 
-                           NULL, 
-                           NULL, 
-                           NULL ));   // note: increments unlocked mark value
+  SER( sSweep.DoSweep( pBrep, 
+                       m_pRegion,
+                       NULL, 
+                      &sEdges,    // in : sweep these edges into faces
+                       NULL, 
+                       NULL, 
+                       NULL, 
+                       NULL));    // note: increments unlocked mark value
 
-      // Do stitch here to speed things up.
-      SmSweepStitchCallback sStitchCallback( &sSweep );
-      SmStitch sStitch( sStitchCallback, dTol, TRUE, FALSE );
-      sStitch.m_bFastEdgeCompare        = TRUE;
-      sStitch.m_bSplitEdgesWithVertices = FALSE;
-      sStitch.m_bMakingManifoldSolid    = FALSE; // RCLxx TRUE commented out
-      sStitch.m_bDoRegionNesting        = TRUE;
-      //        sStitch.m_bSqueezeSmallEdges = TRUE;
-      double dMaxVGap, dMaxEGap;
-      ULONG lNumStitched, lNumLamina;
-      SER( sStitch.DoStitching( pBrep, NULL, NULL, lNumStitched, lNumLamina, dMaxVGap, dMaxEGap ));
-
-    } // end add end caps branch
-  else // sweep wire edges
-    {  
-      SER( sSweep.DoSweep( pBrep, 
-                           m_pRegion,
-                           NULL, 
-                          &sEdges,    // in : sweep these edges into faces
-                           NULL, 
-                           NULL, 
-                           NULL, 
-                           NULL));    // note: increments unlocked mark value
-
-
+  if ( bCapEnds )
+    {
+      // both caps have the profile's orientation
+      SmBoolean bMaybeNotClosedSolid = FALSE;
+      SER( pBrep->OrientTrimmedSurfaces( TRUE, bMaybeNotClosedSolid, FALSE ));
+    }
+  else
+    {
       // unrelated clean up - we didn't use the tmp faces in aFaces (if any - delete them)
       for(ULONG ii=0; ii < aFaces.GetSize(); ii++)
         {
@@ -2005,16 +2123,10 @@ SmBoolean bDebugMe = FALSE ;
           // TRUE:  Do region nesting: combine regions/shells as appropriate.
           pBrep->DeleteFace( aFaces[ii], FALSE, TRUE );
         }
-    } // end sweep wire edges branch
+    }
   
-  // Another alternative for bCapEnds with repeated sweep might be 
-  // the following:
-  // A cap is created only for the base face and for the last face
-  // Not implemented though, only if requested (quite a few lines of code)
-
   CopyEntityMaps( &sSweep );
   
-  pBrep->m_bEditingEnabled = FALSE;
   return SM_SUCCESS;
 
 } // end SmPrimitiveCreation::CreateLinearSweep( curves )
@@ -2105,7 +2217,7 @@ NOTES: If the vertices/edges of the sweep happen to coincide
 ***********************************************************************/
 SmStatus SmPrimitiveCreation::CreateLinearSweep
  (SmTArray<SmFace *> & rFaces,        // in : faces to sweep
-  const SmVector3d   & crSweepVec,    // in : The sweep vector
+  const SmVector3d   & crSweepVec,    // in : The sweep direction (non-zero; magnitude ignored)
   double               dSweepDist,    // in : The sweep distance
   ULONG                nRepetitions,  // in : Number of end to end sweeps
   SmBoolean            bCapEnds)      // in : Cap ends if true
@@ -2122,7 +2234,7 @@ SmStatus SmPrimitiveCreation::CreateLinearSweep
   double   dTol  = pBrep->GetTolerance();
   
   // set Brep for editing  
-  pBrep->m_bEditingEnabled = TRUE;
+  SmTemporaryChangeValue< SmBoolean > sEditing(pBrep->m_bEditingEnabled, TRUE);
 
 #ifdef SM_DEBUG_CODE
 SmBoolean bDebugMe = FALSE ;
@@ -2151,8 +2263,12 @@ SmBoolean bDebugMe = FALSE ;
     }
 #endif // USE_NEW_ANALYTICS
 
+  // Each step is dSweepDist along the unit direction; a zero vector is rejected.
+  SmVector3d sSweepDir(crSweepVec);
+  SER(sSweepDir.Unitize());
+
   // sweep locals
-  SmTranslationalSweepGeometry sTSG  ( dSweepDist * crSweepVec, dTol );
+  SmTranslationalSweepGeometry sTSG  ( dSweepDist * sSweepDir, dTol );
   SmTopologySweep              sSweep( sTSG );
   
   sSweep.SetTagging( m_lTagID > 0, m_lTagID );
@@ -2208,8 +2324,6 @@ SmBoolean bDebugMe = FALSE ;
   // save side effects and restore state
   CopyEntityMaps( &sSweep );
 
-  // all done 
-  pBrep->m_bEditingEnabled = FALSE;
   return SM_SUCCESS;
 
 } // end SmPrimitiveCreation::CreateLinearSweep( Faces with nRepetitions given)
@@ -2579,7 +2693,7 @@ SmStatus SmPrimitiveCreation::CreateRotationalSweep
   SmStatus          eStat         = SM_SUCCESS;
 
   // prepare Brep for changes
-  pBrep->m_bEditingEnabled = TRUE;
+  SmTemporaryChangeValue<SmBoolean> sEditing(pBrep->m_bEditingEnabled, TRUE);
 
 #ifdef SM_DEBUG_CODE
 ULONG di ;
@@ -2755,8 +2869,6 @@ if(bDebugMe)
 
   pBrep->StitchAndOrient();
 
-  pBrep->m_bEditingEnabled = FALSE;
-
 #ifdef SM_DEBUG_CODE
   if(bDebugMe) 
     {
@@ -2879,8 +2991,8 @@ SmBoolean bDebugMe = FALSE ;
     { SER(SM_ERR); }
 
   double dTol = pBrep->GetTolerance();
-  pBrep->m_bEditingEnabled = TRUE;
-    
+  SmTemporaryChangeValue<SmBoolean> sEditing(pBrep->m_bEditingEnabled, TRUE);
+
   SmTArray<SmFace*> aFaces;
   SmTArray<SmEdge*> sEdges;
 
@@ -3003,7 +3115,6 @@ SmBoolean bDebugMe = FALSE ;
 
   CopyEntityMaps( &sSweep );
 
-  pBrep->m_bEditingEnabled = FALSE;
   return SM_SUCCESS;
 } // end SmPrimitiveCreation::CreateRotationalSweep
 
@@ -3116,7 +3227,7 @@ SmStatus SmPrimitiveCreation::CreateDraftSweep
   double dOffset = smos_Tangent(dDraftAngleDeg*SM_PI/180.0) * dSweepDist;
 
   SmBrep* pBrep = m_pRegion->GetBrep();
-  pBrep->m_bEditingEnabled = TRUE;
+  SmTemporaryChangeValue<SmBoolean> sEditing(pBrep->m_bEditingEnabled, TRUE);
   double dTol = pBrep->GetTolerance();
   const SmContext * cpContext = pBrep->GetContext();
 
@@ -3223,8 +3334,6 @@ SmStatus SmPrimitiveCreation::CreateDraftSweep
   double dMaxVGap, dMaxEGap;
   ULONG lNumStitched, lNumLamina;
   SER(sStitch.DoStitching(pBrep,NULL,NULL,lNumStitched,lNumLamina,dMaxVGap,dMaxEGap));
-
-  pBrep->m_bEditingEnabled = FALSE;
 
   return SM_SUCCESS;
 
@@ -3477,9 +3586,11 @@ static SmStatus sm_CreateRuledSurfaceFromOffsetCurve
       return SM_ERR;
 
   // test for sliver surface (based on Face->IsDegenerate)
+  //   note: measure each rule curve over its own interval - crCurves[0] and crCurves[1]
+  //         are unrelated segments of the source chain (and crCurves[1] may not exist)
   if ( // both sides of a ruled surface are very small, delete it.
-    (sTheseCurves[0]->ApproximateLength(crCurves[0]->GetNaturalInterval() , 3) < 2.*dBrepTol)
-     && (sTheseCurves[1]->ApproximateLength(crCurves[1]->GetNaturalInterval() , 3) < 2.*dBrepTol) )
+    (sTheseCurves[0]->ApproximateLength(sTheseCurves[0]->GetNaturalInterval() , 3) < 2.*dBrepTol)
+     && (sTheseCurves[1]->ApproximateLength(sTheseCurves[1]->GetNaturalInterval() , 3) < 2.*dBrepTol) )
     {
       // skip sliver faces - leaving gaps in the final Brep but avoiding sliver faces
       return SM_ERR;
@@ -3657,7 +3768,7 @@ SmBoolean bDebugMe = FALSE ;
 
   // ready breps for modification
   SmTemporaryChangeValue<SmBoolean> sTemp(pResultBrep->m_bEditingEnabled, TRUE);
-  pBrep->m_bEditingEnabled = TRUE;
+  SmTemporaryChangeValue<SmBoolean> sScratchEditing(pBrep->m_bEditingEnabled, TRUE);
 
   // Local tolerance uses
   SmZoneTol3d dBrepTol = SmTol::GetZoneTol3d( pResultBrep ); // Use Brep's own tol. [bd 090512]
@@ -4873,6 +4984,9 @@ NOTES:
 
    bMoveToProfile will move the result to the profile curves
 
+   SmSweepProfilePlacement::KeepPosition retains the supplied offset from the path
+   start. If perpendicular orientation is requested, rotate about the profile center.
+
    bCapEnds will optionally add faces to each end cap.
 
    The scaled curve is defined as the distance from itself to the 
@@ -4889,7 +5003,8 @@ SmStatus SmPrimitiveCreation::CreateCurveSweep
  SmTArray<SmFace*>  & rStartFaces,      // out: list of new faces for start cap
  SmTArray<SmFace*>  & rSideFaces,       // out: list of new faces added to this brep
  SmTArray<SmFace*>  & rEndFaces,        // out: list of new faces for end cap
- SmBoolean            bTestContinuity )  // in : if true test the continuity of the profile curves
+ SmBoolean            bTestContinuity,   // in : if true test the continuity of the profile curves
+ SmBoolean          * pOptProfilesClosed ) // out: opt, TRUE when every joined profile is closed
 {
   // empty entity maps - m_vMapToSame, m_vMapToHigher, m_vMapFromSame, and m_vMapFromLower
   InitEntityMaps();
@@ -5036,20 +5151,27 @@ SmStatus SmPrimitiveCreation::CreateCurveSweep
 
   // Move Profiles to orgin
   SmVector3d sProfileRefPt( 0, 0, 0 );
-  if(pOptions->bMoveProfileCenterToPath)
+  SmPoint3d sProfileCenter;
+  const SmSweepProfilePlacement ePlacement = pOptions->GetProfilePlacement();
+  const SmBoolean bKeepPosition = ( ePlacement == SmSweepProfilePlacement::KeepPosition );
+  const SmBoolean bCenterOnPath = ( ePlacement == SmSweepProfilePlacement::Center );
+  if ( bCenterOnPath || ( bKeepPosition && pOptions->bOrientProfilePerpendicularToPath ) )
   {
-    // If moving profile to center of path then we need to 
-    // compute the centroid of all of the edges.
+    // Use the same center for placement and for rotation about a retained profile.
     SmExtent3d sBBoxTotal, sBBox;
     for(ii = 0; ii < lNumCurves; ii++)
     {
       SmCurve* pCrv = sNurbs[ii];
-      pCrv->CalculateBoundingBox( pCrv->GetNaturalInterval(), &sBBox );
+      SER( pCrv->CalculateBoundingBox( pCrv->GetNaturalInterval(), &sBBox ) );
       sBBoxTotal.AddPoint3d( sBBox.GetMin() );
       sBBoxTotal.AddPoint3d( sBBox.GetMax() );
     }
-    sProfileRefPt = sBBoxTotal.GetMid();
+    sProfileCenter = sBBoxTotal.GetMid();
   }
+  if ( bKeepPosition )
+    { sProfileRefPt = sPathPtAndDir[0]; }
+  else if ( bCenterOnPath )
+    { sProfileRefPt = sProfileCenter; }
   else
   {
     sNurbs[0]->EvaluatePoint( sNurbs[0]->GetNaturalInterval().GetMin(), sProfileRefPt );
@@ -5213,7 +5335,19 @@ SmStatus SmPrimitiveCreation::CreateCurveSweep
 
     // This is where we transform the profile curves
     SmVector3d rotationAxis = xAxis * sProfileNormal;
-    sProfileTrans.RotateAboutAxis( -angle, rotationAxis );
+    if ( bKeepPosition )
+    {
+      // Orient the section around its own center. Rotating around the path
+      // start would also rotate its offset before the sweep even begins.
+      if ( rotationAxis.Unitize( FALSE ) == SM_SUCCESS )
+      {
+        SmPoint3d sLocalCenter;
+        sPathRot.TransformVector( sProfileCenter - sProfileRefPt, sLocalCenter );
+        sProfileTrans.RotateAboutAxisAtPoint( -angle, sLocalCenter, rotationAxis );
+      }
+    }
+    else
+      { sProfileTrans.RotateAboutAxis( -angle, rotationAxis ); }
 
     // Transform Profile curves according to input options
     for(ii = 0; ii < lNumCurves; ii++)
@@ -5257,6 +5391,7 @@ SmStatus SmPrimitiveCreation::CreateCurveSweep
 
   // Stop the local guard from deleting curves whose ownership moved to a
   // composite. It will still delete any tiny curves omitted by the builder.
+  if(pOptProfilesClosed) { *pOptProfilesClosed = sComposites.GetSize() > 0; }
   for(ii = 0; ii < sComposites.GetSize(); ii++)
   {
     ULONG lDimension = 0;
@@ -5264,6 +5399,7 @@ SmStatus SmPrimitiveCreation::CreateCurveSweep
     SmTArray<SmCurve*> sCompositeCurves;
     SmStatus eCanonicalStat = sComposites[ii]->GetCanonical(
         lDimension, sCompositeCurves, bClosed );
+    if(pOptProfilesClosed && !bClosed) { *pOptProfilesClosed = FALSE; }
     if(eCanonicalStat != SM_SUCCESS)
     {
       // The composites already own some of the pointers. Prefer a leak on this
@@ -5468,21 +5604,62 @@ SmStatus SmPrimitiveCreation::CreateCurveSweep
 } // end SmPrimitiveCreation::CreateCurveSweep
 
 /*******************************************************************//**
+PURPOSE: Replace a path curve by its extension at end iEnd (1 = start,
+         2 = end). On failure the curve is left as it was.
+***********************************************************************/
+static SmStatus ExtendPathEnd
+(
+  const SmContext& crContext,
+  double dDistance,
+  int iEnd,
+  SmCurve*& rpPath
+)
+{
+  SmBSplineCurve* pExtended = NULL;
+  SER( ((SmBSplineCurve*)rpPath)->CreateExtendedCurve( crContext, dDistance, iEnd, SM_CT_G1, pExtended ) );
+  NER( pExtended );
+  delete rpPath;
+  rpPath = pExtended;
+  return SM_SUCCESS;
+}
+
+/*******************************************************************//**
+PURPOSE: Create a corner's cutting curve: the line from crStart to crEnd,
+         extended back past crStart by dDistance.
+***********************************************************************/
+static SmStatus CreateCornerCutter
+(
+  const SmContext& crContext,
+  const SmPoint3d& crStart,
+  const SmPoint3d& crEnd,
+  double dDistance,
+  SmBSplineCurve*& rpCutter
+)
+{
+  SmBSplineCurve* pLine = NULL;
+  SER( SmBSplineCurve::CreateLineSegment( crContext, 3, crStart, crEnd, pLine ) );
+  SmObjDelete sCleanLine( pLine );
+  SER( pLine->CreateExtendedCurve( crContext, dDistance, 1, SM_CT_G1, rpCutter ) );
+  NER( rpCutter );
+  return SM_SUCCESS;
+}
+
+/*******************************************************************//**
 PURPOSE: Copy each segment of the path and extend it by given distance
 
 NOTES: Helper function for CreateSweepAlongPlanarPath
+       The caller owns rsExtendedPathCurves, including on failure.
 ***********************************************************************/
-static void ExtendPathCurves
-( 
-  const SmContext& crContext, 
+static SmStatus ExtendPathCurves
+(
+  const SmContext& crContext,
   SmTArray<SmCurve*>& rPathCurves,
-  SmBoolean bIsPathClosed, 
-  SmBoolean bIsPathPeriodic, 
+  SmBoolean bIsPathClosed,
+  SmBoolean bIsPathPeriodic,
   double dDistance,
-  SmTArray<SmCurve*>& rsExtendedPathCurves 
+  SmTArray<SmCurve*>& rsExtendedPathCurves
 )
 {
-  SmBSplineCurve* pPath = NULL;
   SmBSplineCurve* pPathBefore = NULL;
   SmBSplineCurve* pPathAfter = NULL;
 
@@ -5492,7 +5669,11 @@ static void ExtendPathCurves
 
   for ( ii = 0; ii < rPathCurves.GetSize(); ii++ )
   {
-    pPath = (SmBSplineCurve*)rPathCurves[ii];
+    // Extend a copy, so the caller's path curves are left as they were.
+    SmCurve* pCopy = NULL;
+    SER( rPathCurves[ii]->Copy( crContext, pCopy ) );
+    rsExtendedPathCurves.Add( pCopy );
+    SmCurve*& rpPath = rsExtendedPathCurves[rsExtendedPathCurves.GetSize() - 1];
 
     pPathBefore = NULL;
     pPathAfter  = NULL;
@@ -5504,33 +5685,33 @@ static void ExtendPathCurves
     if( pPathBefore )
     {
       pPathBefore->Evaluate( pPathBefore->GetNaturalInterval().GetMax(), 1, TRUE, sPVBefore );
-      pPath->Evaluate( pPath->GetNaturalInterval().GetMin(), 1, FALSE, sPVAfter );
+      rpPath->Evaluate( rpPath->GetNaturalInterval().GetMin(), 1, FALSE, sPVAfter );
 
       // do not extend if adjacent path curves are parallel
       if(sPVBefore[1].IsParallelTo( sPVAfter[1], 2.0 ) == 0)
-        pPath->CreateExtendedCurve( crContext, dDistance, 1, SM_CT_G1, pPath );
+        SER( ExtendPathEnd( crContext, dDistance, 1, rpPath ) );
     }
     else if ( bIsPathClosed && !bIsPathPeriodic )
     {
-      pPath->CreateExtendedCurve( crContext, dDistance, 1, SM_CT_G1, pPath );
+      SER( ExtendPathEnd( crContext, dDistance, 1, rpPath ) );
     }
 
     if( pPathAfter )
     {
-      pPath->Evaluate( pPath->GetNaturalInterval().GetMax(), 1, TRUE, sPVBefore );
+      rpPath->Evaluate( rpPath->GetNaturalInterval().GetMax(), 1, TRUE, sPVBefore );
       pPathAfter->Evaluate( pPathAfter->GetNaturalInterval().GetMin(), 1, FALSE, sPVAfter );
 
       // do not extend if adjacent path curves are parallel
       if ( sPVBefore[1].IsParallelTo( sPVAfter[1], 2.0 ) == 0 )
-        { pPath->CreateExtendedCurve( crContext, dDistance, 2, SM_CT_G1, pPath ); }
+        { SER( ExtendPathEnd( crContext, dDistance, 2, rpPath ) ); }
     }
     else if( bIsPathClosed && !bIsPathPeriodic )
     {
-      pPath->CreateExtendedCurve( crContext, dDistance, 2, SM_CT_G1, pPath );
+      SER( ExtendPathEnd( crContext, dDistance, 2, rpPath ) );
     }
-
-    rsExtendedPathCurves.Add( (SmCurve*)pPath );
   }
+
+  return SM_SUCCESS;
 
 } // end static ExtendPathCurves
 
@@ -5646,12 +5827,14 @@ static void SweepProfilesAlongPath
   SmBoolean bCapStart, 
   SmBoolean bCapEnd,
   SmBoolean bMoveProfileCenterToPath, 
-  SmBrep*   pBrep 
+  SmBrep*   pBrep,
+  SmBoolean& rbProfilesClosed
 )
 {
   // CreateCurveSweep somehow mangles the path curve
   SmCurve* crvCopy = NULL;
   pPathCrv->Copy( crContext, crvCopy );
+  SmObjDelete sCleanCopy( crvCopy );
   SmBSplineCurve *bsPath = (SmBSplineCurve*)crvCopy;
 
   SmTArray<SmFace*> startFaces;
@@ -5669,17 +5852,17 @@ static void SweepProfilesAlongPath
 
   SmPrimitiveCreation pPC( pBrep->GetInfiniteRegion() );
   pPC.CreateCurveSweep( rProfileCurves, bsPath, pScaleReference, pScaleCurve, dTol,
-                        &sOptions, startFaces, sideFaces, endFaces, FALSE );
+                        &sOptions, startFaces, sideFaces, endFaces, FALSE, &rbProfilesClosed );
 
   if ( bCapStart == FALSE )
   {
-    pBrep->m_bEditingEnabled = TRUE;
+    SmTemporaryChangeValue<SmBoolean> sTempChange( pBrep->m_bEditingEnabled, TRUE );
     pBrep->RemoveFaces( startFaces );  // increments unlocked mark value
   }
 
   if ( bCapEnd == FALSE )
   {
-    pBrep->m_bEditingEnabled = TRUE;
+    SmTemporaryChangeValue<SmBoolean> sTempChange( pBrep->m_bEditingEnabled, TRUE );
     pBrep->RemoveFaces( endFaces );  // increments unlocked mark value
   }
 
@@ -5730,6 +5913,7 @@ SmStatus SmPrimitiveCreation::CreateSweepAlongPlanarPath
   SmBrep            *& pSweepBrep)                 // out:
 {
   SmTArray<SmBrep*> sNewBreps;
+  SmObjsDelete<SmBrep*> sCleanNewBreps( &sNewBreps );  // empty once the merge takes them
   ULONG ii;
 
   // Determine whether path curves form a closed and periodic loop.
@@ -5771,13 +5955,14 @@ SmBoolean bDebugMe=FALSE;
 
   // Extend all the path curves at start and end to make sure sweeps go past corner
   // We cannot go too far for fear of causing second intersection
-  SmTArray <SmCurve*> sExtendedPathCurves;
-  ExtendPathCurves( crContext,
-                    rPathCurves,
-                    bIsPathClosed,
-                    bIsPathPeriodic,
-                    dDistToExtend,
-                    sExtendedPathCurves );
+  SmTArray <SmCurve*> sExtendedPathCurves;  // ours, freed on return
+  SmObjsDelete<SmCurve*> sCleanExtendedPaths( &sExtendedPathCurves );
+  SER( ExtendPathCurves( crContext,
+                         rPathCurves,
+                         bIsPathClosed,
+                         bIsPathPeriodic,
+                         dDistToExtend,
+                         sExtendedPathCurves ) );
 
 #ifdef SM_DEBUG_CODE
   if ( bDebugMe ) {
@@ -5794,14 +5979,12 @@ SmBoolean bDebugMe=FALSE;
 
   // Prepare for loop where we position profile curves, sweep, and trim
   SmTArray<SmCurve*> sNewProfileCurves;
+  SmObjsDelete<SmCurve*> sCleanProfiles( &sNewProfileCurves );
   SmBrep* pBrepBefore = NULL;
   SmBrep* pBrepAfter = NULL;
   SmBrep* pBrepFirst = NULL;
   SmCurve* pPath = NULL;
   SmCurve* pExtendedPath = NULL;
-  SmBSplineCurve* pCutLine = NULL;
-  SmBSplineCurve* pCuttingCrv = NULL;
-  SmBSplineCurve* pTempCuttingCrv = NULL;
 
   SmVector3d sPVBefore[2], sPVAfter[2];
   SmVector3d sPVFirst[2];
@@ -5810,6 +5993,7 @@ SmBoolean bDebugMe=FALSE;
   SmExtent1d sPathRange;
 
   SmBoolean bCapStart, bCapEnd;
+  SmBoolean bProfilesClosed = FALSE;
   double dAngleBetween;
 
   // Determine if adjacent path curves are both linear.
@@ -5827,7 +6011,7 @@ SmBoolean bDebugMe=FALSE;
     sPVAfter[1].Unitize();
 
     // position profile curves at the start of the path segment
-    sNewProfileCurves.RemoveAll();
+    sCleanProfiles.Delete();  // the previous segment's copies
     PositionProfileCurves( crContext, rProfileCurves, dTol, pExtendedPath, sNewProfileCurves );
 
     // sweep the profiles along this path segment creating new brep
@@ -5860,7 +6044,8 @@ SmBoolean bDebugMe=FALSE;
                             bCapStart,
                             bCapEnd,
                             bMoveProfileCenterToPath,
-                            pBrepAfter );
+                            pBrepAfter,
+                            bProfilesClosed );
 
 #ifdef SM_DEBUG_CODE
     if ( bDebugMe ) {
@@ -5902,11 +6087,10 @@ SmBoolean bDebugMe=FALSE;
         // Find approx end point of cutting curve by using average deraivative
         sCuttingPt = sPVAfter[0] + ( sAverageDir * dDistToExtend );
 
-        // Creating a line from the corner where the paths meet to the approx end point
-        SmBSplineCurve::CreateLineSegment( crContext, 3, sPVAfter[0], sCuttingPt, pCutLine );
-
-        // Now extend the line backwards
-        pCutLine->CreateExtendedCurve( crContext, dDistToExtend, 1, SM_CT_G1, pTempCuttingCrv );
+        // A line from the corner where the paths meet to the approx end point, extended backwards
+        SmBSplineCurve* pTempCuttingCrv = NULL;
+        SER( CreateCornerCutter( crContext, sPVAfter[0], sCuttingPt, dDistToExtend, pTempCuttingCrv ) );
+        SmObjDelete sCleanTempCut( pTempCuttingCrv );
 
 #ifdef SM_DEBUG_CODE
         if(bDebugMe)
@@ -5917,7 +6101,8 @@ SmBoolean bDebugMe=FALSE;
 #endif // SM_DEBUG_CODE
 
         // Set pCuttingCurve.
-        pCuttingCrv = NULL;
+        SmBSplineCurve* pCuttingCrv = NULL;
+        SmObjDelete sCleanCutting;  // a cutting curve made from the Brep intersections
 
         // If adjacent paths are not lines then we can temp pCuttingCrv to get real cutting curve.
         // We do this by intersecting the temp cutting curve with every intersection curve.
@@ -5930,6 +6115,7 @@ SmBoolean bDebugMe=FALSE;
         {
           SmTArray <SmCurve*> sIntersectionCrvs;
           pBrepBefore->BrepIntersect( crContext, pBrepAfter, dTol, 2.0, sIntersectionCrvs, NULL );
+          SmObjsDelete<SmCurve*> sCleanIntersections( &sIntersectionCrvs );
 
 #ifdef SM_DEBUG_CODE
           if(bDebugMe)
@@ -6013,10 +6199,18 @@ SmBoolean bDebugMe=FALSE;
               {
                 if ( sBestPt.DistanceBetween( sBestPt2 ) > dTol * 10.0 )
                   {
+                    // Optional: a failed step leaves its output NULL, and then the
+                    // temporary cutter is used below.
                     SmBSplineCurve* pCrv = NULL;
+                    SmBSplineCurve* pCrvExt = NULL;
                     SmBSplineCurve::CreateLineSegment( crContext, 3, sBestPt, sBestPt2, pCrv );
-                    pCrv->CreateExtendedCurve( crContext, dDistToExtend, 0, SM_CT_G1, pCrv );
-                    pCrv->CreateExtendedCurve( crContext, dDistToExtend, 1, SM_CT_G1, pCuttingCrv );
+                    SmObjDelete sCleanCrv( pCrv );
+                    if ( pCrv )
+                      { pCrv->CreateExtendedCurve( crContext, dDistToExtend, 0, SM_CT_G1, pCrvExt ); }
+                    SmObjDelete sCleanCrvExt( pCrvExt );
+                    if ( pCrvExt )
+                      { pCrvExt->CreateExtendedCurve( crContext, dDistToExtend, 1, SM_CT_G1, pCuttingCrv ); }
+                    sCleanCutting.SetObj( pCuttingCrv );
                   }
               }
 
@@ -6101,8 +6295,9 @@ SmBoolean bDebugMe=FALSE;
         // but there are cases where a long cutting curve will intersect the breps in two places.
         // How can I determine the correct distance???
         sCuttingPt = sPVAfter[0] + (sAverageDir * 50);
-        SmBSplineCurve::CreateLineSegment( crContext, 3, sPVAfter[0], sCuttingPt, pCutLine );
-        pCutLine->CreateExtendedCurve( crContext, 50, 1, SM_CT_G1, pCuttingCrv );
+        SmBSplineCurve* pCuttingCrv = NULL;
+        SER( CreateCornerCutter( crContext, sPVAfter[0], sCuttingPt, 50, pCuttingCrv ) );
+        SmObjDelete sCleanCutting( pCuttingCrv );
 
         // determine reference points on either side of the cutting line
         if(pBrepBefore == pBrepAfter)
@@ -6194,9 +6389,16 @@ SmBoolean bDebugMe=FALSE;
     sBoolTree.Add( 0 - 1 ); // Convert to different form of Boolean numbering
   }
 
-  SER( SmMerge::BooleanTrees( sOrderedBreps, sBoolTree ) );
-  if ( sOrderedBreps.GetSize() != 1 )
-    { SER( SM_ERR ); } // Something went wrong
+  SmStatus eJoinStat = SmMerge::BooleanTrees( sOrderedBreps, sBoolTree );
+  if ( eJoinStat == SM_SUCCESS && sOrderedBreps.GetSize() != 1 )
+    { eJoinStat = SM_ERR; } // Something went wrong
+  if ( eJoinStat != SM_SUCCESS )
+    {
+      // The segments are ours: free those BooleanTrees leaves in the array.
+      for( ULONG jj = 0; jj < sOrderedBreps.GetSize(); jj++ )
+        { delete sOrderedBreps[jj]; }
+      SER( eJoinStat );
+    }
 
   pSweepBrep = sOrderedBreps[0];
 
@@ -6220,6 +6422,10 @@ SmBoolean bDebugMe=FALSE;
   const SmBoolean bIsManifoldSolid = pSweepBrep->IsManifoldSolid();
   if( bSolidIntent && bIsManifoldSolid )
     { SER_DELETE( pSweepBrep->SetRegionIsVoidFlagsForNestedSolids(), pSweepBrep ); }
+
+  // Closed profiles must sweep to a solid; a sharp corner next to an arc may not join.
+  if( bSolidIntent && bProfilesClosed && !bIsManifoldSolid )
+    { SER_DELETE( SM_ERR, pSweepBrep ); }
 
   // Defensively reject any remaining manifold boundary whose regions are all
   // void rather than publishing a zero-volume result as a solid success.
@@ -6389,7 +6595,7 @@ static SmStatus sm_CreateSkinPrimitiveInternal
   double           dTol     = pBrep->GetTolerance();
 
   // tell brep it's going to be modified
-  pBrep->m_bEditingEnabled = TRUE;
+  SmTemporaryChangeValue< SmBoolean > sEditing( pBrep->m_bEditingEnabled, TRUE );
   
   // and that we'll be doing a Boolean
   SmTemporaryChangeValue< SmBoolean > sDoingBool( SM_CONST_CAST(SmContext*, pContext)->GetDoingBooleanRef(), TRUE );
@@ -7475,7 +7681,7 @@ SmStatus SmPrimitiveCreation::CreateBlendPrimitive
   //              _T("SmSurface::CreateBlendSurface Failed")) ;
 
   // set brep for editing
-  pBrep->m_bEditingEnabled = TRUE;
+  SmTemporaryChangeValue<SmBoolean> sTempEdit(pBrep->m_bEditingEnabled, TRUE) ;
 
   // set side-effect - use new blend surface to build a face in this->pBrep
   pBrep->CreateFaceFromSurface(pBlendSurface, pBlendSurface->GetNaturalUVDomain(), rpBlendFace);

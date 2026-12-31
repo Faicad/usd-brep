@@ -15,7 +15,9 @@
 #include <smFilletTest.h>
 #include <smMergeTest.h>
 #include <smOffsetTest.h>
+#include <smHealTest.h>
 
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 
@@ -46,9 +48,11 @@ static SmStatus my_test_fillet_const_radius()
 static const ProgSuite gProgSuites[] =
 {
     { "topology",          _T("**************************************  Testing Topology    ****************************************"),       _T("my_test_topology"),          NULL,                                                          my_test_topology,           TRUE  },
+    { "healing",           _T("**************************************  Testing Healing     ****************************************"),       _T("my_test_healing"),           NULL,                                                          my_test_healing,            TRUE  },
     { "booleans",          _T("**************************************  Testing Booleans    ****************************************"),       _T("my_test_merge"),             _T("**************** Testing Booleans Time %lf secs **********\n"), my_test_merge,              TRUE  },
     { "offset",            _T("*************************************  Testing Offsetting    ***************************************"),       _T("my_offset_regression"),      _T("********** Testing Offsetting Time %lf secs **********\n"),    my_offset_regression,       TRUE  },
     { "fillets",           _T("*************************************  Testing Filleting     ***************************************"),       _T("my_test_fillet_regression"), _T("********** Testing Filleting Time %lf secs **********\n"),     my_test_fillet_const_radius, TRUE },
+    { "defeature",         _T("*************************************  Testing Defeature     ***************************************"),       _T("my_test_defeature_extend_surface"), NULL,                                                  my_test_defeature_extend_surface, TRUE },
     { "local-ops",         NULL,                                                                                                             _T("my_local_op_regression"),    NULL,                                                          my_local_op_regression,     TRUE  },
     { "sweeps",            _T("*************************************  Testing Sweeping    *****************************************"),       _T("my_sweep_regression"),       NULL,                                                          my_sweep_regression,        TRUE  },
     { "primitives",        _T("********************************  Testing Primitive Creation    ************************************"),       _T("my_primsol_regression"),     NULL,                                                          my_primsol_regression,      TRUE  },
@@ -121,6 +125,22 @@ SmBoolean prog_test_suite_exists(const char* pName)
         return FALSE;
     }
     return find_prog_suite(pName) != NULL ? TRUE : FALSE;
+}
+
+void prog_test_accumulate_status(SmStatus& rResult,
+                                 SmStatus eStatus,
+                                 const char* pCall,
+                                 const char* pFile,
+                                 int lLine)
+{
+    if (eStatus != SM_SUCCESS)
+    {
+        if (rResult == SM_SUCCESS)
+        {
+            rResult = eStatus;
+        }
+        fprintf(stderr, "PROG_TEST CHECK FAILED: %s returned %ld (%s:%d)\n", pCall, (long)eStatus, pFile, lLine);
+    }
 }
 
 static double prog_test_suites(TCHAR* pFileName,

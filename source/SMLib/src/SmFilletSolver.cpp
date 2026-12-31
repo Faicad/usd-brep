@@ -1008,8 +1008,8 @@ SmStatus SmFilletSolver::CalcTorusFilletGeom
   if ( dSpanAng < SM_ANG_TOL_RAD )
     { dSpanAng += 2*SM_PI; }
 
-  dEndAng = SM_RAD2DEG( dSpanAng );
-  double dAngleSpan = dEndAng - dStartAng;
+  // dSpanAng is already measured from the start TsectPnt; do not subtract the arc's start angle.
+  double dAngleSpan = SM_RAD2DEG( dSpanAng );
 
   // Determine if we need to extend the span even when 'm_bExtendBefore' is FALSE
   // In some cases, fillet(torus) will go beyond the start or end of the edge
@@ -1374,7 +1374,7 @@ static SmBoolean sm_TestAnalyticSurface
 {
   // return TRUE when surface type is Plane or Cone
   if (   pSurface->GetType() == SmPlane_TYPE
-      || pSurface->GetType() == SmCone_TYPE)
+      || pSurface->IsKindOf(SmCone_TYPE))
     {
       return TRUE;
     }
@@ -7927,7 +7927,7 @@ void SmFilletSolver::RecordFilletError
       if ( pThisGeom->GetFilletSurface()     != NULL ) { apFilSurfs.AddUnique( pThisGeom->GetFilletSurface() ); }
       if ( pThisGeom->GetCenterLineCurve()   != NULL ) { apFilCurvs.AddUnique( pThisGeom->GetCenterLineCurve() ); }
       if ( pThisGeom->GetRail(0)->GetCurve() != NULL ) { apFilEdges.AddUnique( pThisGeom->GetRail(0) ); }
-      if ( pThisGeom->GetRail(1)->GetCurve() != NULL ) { apFilEdges.AddUnique( pThisGeom->GetRail(0) ); }
+      if ( pThisGeom->GetRail(1)->GetCurve() != NULL ) { apFilEdges.AddUnique( pThisGeom->GetRail(1) ); }
     }
 
   // Just look at one TsectPnt position for now

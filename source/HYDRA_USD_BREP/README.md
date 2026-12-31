@@ -3,7 +3,7 @@
 
 # hdUsdBrep
 
-Hydra imaging plugin that imports USD BrepArray prims into SMLib and exposes
+Hydra imaging plugin that imports USD PrelimBrep prims into SMLib and exposes
 tessellated meshes to Hydra renderers, including Storm in usdview.
 
 ## Behavior and limits
@@ -11,17 +11,17 @@ tessellated meshes to Hydra renderers, including Storm in usdview.
 - The plugin supplies transient Hydra meshes for viewing; it never writes mesh prims to
   the stage.
 - Display needs the Hydra scene index path, the default in USD 25.11. With
-  `USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX=0` BrepArray prims are not drawn and a warning
+  `USDIMAGINGGL_ENGINE_ENABLE_SCENE_INDEX=0` PrelimBrep prims are not drawn and a warning
   is logged.
 - Tessellation uses the shared `SmTessellationDefaults`; settings are not read from
   USD attributes.
-- Each BrepArray is tessellated once, when Hydra first reads its meshes, and Hydra
-  does this for many BrepArrays in parallel. Peak memory while loading grows with the
+- Each PrelimBrep is tessellated once, when Hydra first reads its meshes, and Hydra
+  does this for many PrelimBreps in parallel. Peak memory while loading grows with the
   thread count; set `PXR_WORK_THREAD_LIMIT` (e.g. 8) to trade some load speed for a
   lower peak on large assemblies.
 - BRep topology and geometry use the schema's `uniform` default values; time-sampled
   BRep geometry is not supported. USD transform and visibility animation are.
-- Material subsets are read when the BrepArray is first imaged; editing subset
+- Material subsets are read when the PrelimBrep is first imaged; editing subset
   membership or bindings afterwards requires reloading the stage. Geometry edits
   repopulate the prim.
 
@@ -36,7 +36,8 @@ python tools/scripts/usdview_hdusdbrep.py /path/to/asset.usda
 The launcher sets the plugin, library and Python paths for Linux or Windows and runs the
 bundled usdview; extra arguments are passed to usdview. usdview needs the USD package's
 Python requirements (PySide6 and PyOpenGL) installed for the bundled Python. usdview is
-not yet supported on linux-aarch64.
+not yet supported on linux-aarch64. Our builds and packages do not include usdview, because
+NVIDIA's OpenUSD packages (25.11 and 26.08) are built without it; they include hdUsdBrep.
 
 ## BRep boundary wireframe
 

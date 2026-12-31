@@ -4,7 +4,7 @@
 // Bridges: SmApiQueries.h (closest-point on Brep/Curve/Surface, including
 // all-solution variants for Brep and Curve, SmApiGetClosestPoint,
 // SmApiFindEdge, SmApiFindFaces,
-// SmApiGetFaces, SmApiGetEdges, SmApiBrepIsManifoldSolid,
+// SmApiGetFaces, SmApiGetEdges, SmApiGetVertices, SmApiBrepIsManifoldSolid,
 // SmApiBrepComputeVolume, SmApiBrepBoundingBox, SmApiBrepCopy,
 // SmApiFaceBoundingBox, SmApiFaceComputeArea, SmApiEdgeBoundingBox,
 // SmApiEdgeComputeLength, SmApiVertexGetPoint), SmApiSurfaces.h
@@ -126,8 +126,8 @@ void bind_queries(BoundModule& m)
        "\n"
        "Returns:\n"
        "    bool: ``True`` if every edge is shared by exactly two faces\n"
-       "    (no lamina edges, no non-manifold junctions); ``False``\n"
-       "    otherwise.\n"
+       "    (no lamina edges, no non-manifold junctions) and the Brep\n"
+       "    has a solid region; ``False`` otherwise.\n"
        "\n"
        "Notes:\n"
        "    Sheet bodies (open shells, planar circles, etc.) return\n"
@@ -192,10 +192,10 @@ void bind_queries(BoundModule& m)
        "    brep: Manifold-solid Brep. Behaviour is undefined for sheet\n"
        "        bodies (open shells); validate with ``is_manifold_solid``\n"
        "        first if uncertain.\n"
-       "    relative_accuracy: Numerical-integration accuracy. Must be\n"
-       "        between ``1.0e-1`` (coarse, fast) and ``1.0e-8`` (fine,\n"
-       "        slow). Defaults to ``1.0e-3``; non-finite values raise\n"
-       "        ``RuntimeError``.\n"
+       "    relative_accuracy: Numerical-integration accuracy passed to the\n"
+       "        kernel. Defaults to ``1.0e-3``. Values below ``1.0e-8`` are\n"
+       "        not recommended because roundoff can prevent convergence;\n"
+       "        non-finite values raise ``RuntimeError``.\n"
        "\n"
        "Returns:\n"
        "    float: enclosed volume in cubic modeling units.\n"
@@ -266,7 +266,8 @@ void bind_queries(BoundModule& m)
        "        ``'interpenetrating'``, ``'a_contains_b'``, ``'b_contains_a'``.\n"
        "        ``distance`` is the surface gap between the two surfaces -- the\n"
        "        wall clearance when one contains the other -- and ``0.0`` when\n"
-       "        they touch or interpenetrate.\n"
+       "        they touch or interpenetrate. Coincident Breps (a duplicate in\n"
+       "        place) are ``'interpenetrating'``.\n"
        "\n"
        "Note:\n"
        "    Overlap/containment is decided by classifying sample points -- each\n"
@@ -414,6 +415,30 @@ void bind_queries(BoundModule& m)
        "    find_edge: Locate an edge by a 3D point.\n"
        "\n"
        "Wraps: SmApiGetEdges");
+
+    m.def("get_vertices_via_api", [](SmBrep* brep) {
+        SmTArray<SmVertex*> vs;
+        CHECK_STATUS(SmApiGetVertices(brep, vs));
+        std::vector<SmVertex*> v;
+        for (ULONG i = 0; i < vs.GetSize(); i++) v.push_back(vs[i]);
+        return v;
+    }, py::return_value_policy::reference, py::arg("brep"),
+       "Return all vertices of a Brep using the SmAPI helper.\n"
+       "\n"
+       "Args:\n"
+       "    brep: Brep to query. Not modified.\n"
+       "\n"
+       "Returns:\n"
+       "    list[Vertex]: vertices in the Brep's internal order.\n"
+       "\n"
+       "Notes:\n"
+       "    Functionally equivalent to the class method ``brep.vertices()``,\n"
+       "    except that a Brep with no vertices raises.\n"
+       "\n"
+       "See Also:\n"
+       "    get_edges_via_api: Edge counterpart.\n"
+       "\n"
+       "Wraps: SmApiGetVertices");
 
     m.def("brep_closest_point_all", [](SmBrep* brep, py::tuple pt) {
         SmPoint3d p = to_point(pt);
@@ -658,9 +683,10 @@ void bind_queries(BoundModule& m)
        "\n"
        "Args:\n"
        "    face: Face to query. Not modified.\n"
-       "    relative_accuracy: Numerical-integration accuracy in\n"
-       "        ``[1e-4, 1e-1]``. Defaults to ``1e-3``. Out-of-range\n"
-       "        values are clamped.\n"
+       "    relative_accuracy: Numerical-integration accuracy passed to the\n"
+       "        kernel. Defaults to ``1e-3``. Values below ``1e-8`` are not\n"
+       "        recommended because roundoff can prevent convergence;\n"
+       "        non-finite values raise ``RuntimeError``.\n"
        "\n"
        "Returns:\n"
        "    float: positive surface area in square modeling units. The\n"

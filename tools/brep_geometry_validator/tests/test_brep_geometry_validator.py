@@ -16,7 +16,7 @@ class TestBrepGeometryValidator(unittest.TestCase):
     def setUpClass(cls):
         cls.binary = os.environ["BREP_GEOMETRY_VALIDATOR"]
         cls.repo = Path(__file__).resolve().parents[3]
-        cls.cube = cls.repo / "TestFiles/brep_validator/CubeBrepArray.usda"
+        cls.cube = cls.repo / "TestFiles/usd_validator_TestFiles/CubeBrep.usda"
 
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -27,7 +27,7 @@ class TestBrepGeometryValidator(unittest.TestCase):
 
     def run_validator(self, path, *extra_args, timeout=30):
         return subprocess.run(
-            [self.binary, "--level", "0", "--no-healer", "--quiet", *extra_args, str(path)],
+            [self.binary, "--level", "0", "--quiet", *extra_args, str(path)],
             text=True,
             capture_output=True,
             timeout=timeout,
@@ -36,7 +36,7 @@ class TestBrepGeometryValidator(unittest.TestCase):
 
     def add_cube_reference(self, stage, path, instanceable=True, active=True):
         prim = stage.DefinePrim(path)
-        prim.GetReferences().AddReference(str(self.cube), Sdf.Path("/World/brepArray"))
+        prim.GetReferences().AddReference(str(self.cube), Sdf.Path("/World/brep"))
         prim.SetInstanceable(instanceable)
         prim.SetActive(active)
         return prim
@@ -47,11 +47,17 @@ class TestBrepGeometryValidator(unittest.TestCase):
         self.assertIsNotNone(match, result.stdout)
         self.assertEqual(int(match.group(1)), expected)
 
+    def test_checks_breps_unhealed(self):
+        # Healing on import repairs this file's reversed edge range, so it would pass.
+        result = self.run_validator(self.repo / "TestFiles/usd_validator_TestFiles/Test_BA_235_Invalid_edge_range_order.usda")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("breps=1 invalid=1 ", result.stdout)
+
     def test_instance_root_imports_components(self):
         stage = Usd.Stage.CreateNew(str(self.work / "instance_root.usda"))
         self.add_cube_reference(stage, "/Root")
         stage.GetRootLayer().Save()
-        self.assert_brep_count(self.run_validator(stage.GetRootLayer().realPath), 2)
+        self.assert_brep_count(self.run_validator(stage.GetRootLayer().realPath), 1)
 
     def test_shared_nested_and_inactive_instances(self):
         shared_model = Usd.Stage.CreateNew(str(self.work / "shared_model.usda"))
@@ -66,7 +72,7 @@ class TestBrepGeometryValidator(unittest.TestCase):
             prim.GetReferences().AddReference(shared_model.GetRootLayer().realPath, Sdf.Path("/Model"))
             prim.SetInstanceable(True)
         shared.GetRootLayer().Save()
-        self.assert_brep_count(self.run_validator(shared.GetRootLayer().realPath), 6)
+        self.assert_brep_count(self.run_validator(shared.GetRootLayer().realPath), 3)
 
         nested_model = Usd.Stage.CreateNew(str(self.work / "nested_model.usda"))
         nested_model.DefinePrim("/Model", "Xform")
@@ -77,7 +83,7 @@ class TestBrepGeometryValidator(unittest.TestCase):
         outer.GetReferences().AddReference(nested_model.GetRootLayer().realPath, Sdf.Path("/Model"))
         outer.SetInstanceable(True)
         nested.GetRootLayer().Save()
-        self.assert_brep_count(self.run_validator(nested.GetRootLayer().realPath), 2)
+        self.assert_brep_count(self.run_validator(nested.GetRootLayer().realPath), 1)
 
         inactive_model = Usd.Stage.CreateNew(str(self.work / "inactive_model.usda"))
         inactive_model.DefinePrim("/Model", "Xform")
@@ -93,19 +99,19 @@ class TestBrepGeometryValidator(unittest.TestCase):
         inactive_outer.SetInstanceable(True)
         inactive_outer.SetActive(False)
         inactive.GetRootLayer().Save()
-        self.assert_brep_count(self.run_validator(inactive.GetRootLayer().realPath), 2)
+        self.assert_brep_count(self.run_validator(inactive.GetRootLayer().realPath), 1)
 
-    def test_mixed_component_import_is_hard_error(self):
-        output = self.work / "mixed.usda"
+    def test_failed_import_is_hard_error(self):
+        output = self.work / "failed.usda"
         source = Usd.Stage.Open(str(self.cube))
         # Flatten: the cube references ../usd_TestFiles/Materials.usda, which a temp copy cannot reach.
         source.Flatten().Export(str(output))
         stage = Usd.Stage.Open(str(output))
-        order = stage.GetPrimAtPath("/World/brepArray").GetAttribute(
+        order = stage.GetPrimAtPath("/World/brep").GetAttribute(
             "brep:edge3dNurb:curve3d:nurb:order"
         )
         values = list(order.Get())
-        values[12] = 0
+        values[0] = 0
         order.Set(values)
         stage.GetRootLayer().Save()
 
@@ -118,8 +124,8 @@ class TestBrepGeometryValidator(unittest.TestCase):
     def make_empty_model(self, path):
         stage = Usd.Stage.CreateNew(str(path))
         stage.DefinePrim("/Model", "Xform")
-        stage.DefinePrim("/Model/Z", "BrepArray")
-        stage.DefinePrim("/Model/A", "BrepArray")
+        stage.DefinePrim("/Model/Z", "PrelimBrep")
+        stage.DefinePrim("/Model/A", "PrelimBrep")
         stage.GetRootLayer().Save()
         return stage
 
@@ -149,7 +155,7 @@ class TestBrepGeometryValidator(unittest.TestCase):
             return next(
                 str(prototype.GetPath())
                 for prototype in stage.GetPrototypes()
-                if any(prim.GetTypeName() == "BrepArray" for prim in Usd.PrimRange(prototype))
+                if any(prim.GetTypeName() == "PrelimBrep" for prim in Usd.PrimRange(prototype))
             )
 
         self.assertNotEqual(candidate_prototype(first), candidate_prototype(second))
@@ -181,8 +187,29 @@ class TestBrepGeometryValidator(unittest.TestCase):
 
         result = self.run_validator(assembly.GetRootLayer().realPath, "--discovery-stats")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("no BrepArray prims found", result.stderr)
+        self.assertIn("no PrelimBrep prims found", result.stderr)
         self.assertRegex(result.stdout, r"BREP_GEOMETRY_DISCOVERY .* visited=201")
+
+    def test_parallel_matches_serial(self):
+        # Valid and invalid Breps, checked on several threads at once.
+        stage = Usd.Stage.CreateNew(str(self.work / "parallel.usda"))
+        names = ["CubeBrep", "Test_BA_110_Invalid_faceuse_orientationType_token",
+                 "Test_BA_155_Invalid_U_range_order", "Test_BA_160_Invalid_V_range_order"]
+        for index in range(64):
+            prim = stage.DefinePrim(f"/P{index}")
+            prim.GetReferences().AddReference(
+                str(self.repo / f"TestFiles/usd_validator_TestFiles/{names[index % len(names)]}.usda"), Sdf.Path("/World"))
+        stage.GetRootLayer().Save()
+
+        def run(workers):
+            result = subprocess.run([self.binary, "--workers", workers, stage.GetRootLayer().realPath],
+                                    text=True, capture_output=True, timeout=120, check=False)
+            return sorted(result.stdout.splitlines())
+
+        serial = run("1")
+        self.assertTrue(any("FAIL[" in line for line in serial), serial)
+        for _ in range(3):
+            self.assertEqual(run("8"), serial)
 
 
 if __name__ == "__main__":

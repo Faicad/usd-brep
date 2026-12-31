@@ -16,7 +16,7 @@ Query operations extract information from geometry without modifying it. They ar
 ## Operations
 
 ### is_manifold_solid
-Check whether a BRep forms a valid closed solid (every edge is shared by exactly 2 faces).
+Check whether a [BRep](../docs/OVERVIEW.md#brep-boundary-representation) forms a valid closed solid (every edge is shared by exactly 2 faces).
 
 | Parameter | Type | Description |
 |---|---|---|
@@ -31,6 +31,8 @@ Check whether a BRep forms a valid closed solid (every edge is shared by exactly
 - A `False` result doesn't necessarily mean the geometry is wrong — it might be an intentional open shell.
 
 ```python
+import usd_brep as sm
+
 box = sm.create_box((0, 0, 0), 10, 10, 10)
 assert sm.is_manifold_solid(box)  # True
 
@@ -48,12 +50,14 @@ Count a BRep's material (solid) regions and enclosed void cavities, resolving ne
 **Returns:** dict `{'solid_count': int, 'void_count': int}` — material (solid) regions, and enclosed void cavities (the infinite region is never counted).
 
 **Design notes:**
-- SMLib stores each connected region separately, so nesting is explicit: a solid with a cavity holding a nested solid is `solid_count == 2`, `void_count == 1`.
+- [SMLib](../docs/OVERVIEW.md#what-it-is) stores each connected region separately, so nesting is explicit: a solid with a cavity holding a nested solid is `solid_count == 2`, `void_count == 1`.
 - `solid_count` counts material **regions**: for a manifold BRep these are the separate solid bodies; a non-manifold BRep can have adjoining solid regions, counted individually.
 - Read-only; counts reflect the BRep's current void flags (`SmRegion::IsVoid()`), which construction and boolean operations set and a correct import preserves. Only a malformed BRep with unset flags needs them re-established (`FindAndSetInfiniteRegion` + `SetRegionIsVoidFlagsForNestedSolids`).
 - Cavity count is independent of manifold-ness: a hollow cube is a valid manifold solid (`is_manifold_solid` is `True`) and separately has `void_count == 1`.
 
 ```python
+import usd_brep as sm
+
 box = sm.create_box((0, 0, 0), 10, 10, 10)
 assert sm.material_census(box) == {"solid_count": 1, "void_count": 0}
 
@@ -69,17 +73,20 @@ Compute the enclosed volume of a manifold solid.
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `brep` | Brep | — | BRep to measure |
-| `relative_accuracy` | float | `0.001` | Accuracy between 1.0e-1 (coarse) and 1.0e-8 (fine) |
+| `relative_accuracy` | float | `0.001` | Accuracy passed to the kernel; values below 1.0e-8 are not recommended |
 
 **Returns:** volume as a float (in cubic world units).
 
 **Design notes:**
 - Requires a manifold solid (closed volume). Undefined for open shells.
 - `relative_accuracy` controls the precision of the numerical integration. Smaller values = more accurate but slower.
+- Values below `1.0e-8` are not recommended because roundoff can prevent convergence.
 - For simple shapes (boxes, spheres), even coarse accuracy gives exact results. For complex shapes with many curved faces, tighter accuracy may be needed.
 - Volume is in cubic world units. A 10×10×10 box has volume 1000.0.
 
 ```python
+import usd_brep as sm
+
 box = sm.create_box((0, 0, 0), 10, 10, 10)
 vol = sm.compute_volume(box)  # 1000.0
 
@@ -98,7 +105,7 @@ is one of:
 
 - `"separate"` — disjoint; `distance` = surface gap.
 - `"touching"` — boundaries meet, interiors do not; `distance` = 0.
-- `"interpenetrating"` — interiors overlap; `distance` = 0.
+- `"interpenetrating"` — interiors overlap, including coincident Breps (a duplicate in place); `distance` = 0.
 - `"a_contains_b"` — `b` fully inside `a`, no contact; `distance` = wall clearance.
 - `"b_contains_a"` — `a` fully inside `b`, no contact; `distance` = wall clearance.
 
@@ -111,6 +118,8 @@ samples make this rare, and it is exact for typical CAD interference.
 `brep_distance` returns just this dict's `distance` number.
 
 ```python
+import usd_brep as sm
+
 a = sm.create_box((0, 0, 0), 10, 10, 10)
 b = sm.create_box((3, 3, 3), 2, 2, 2)
 sm.brep_relationship(a, b)   # {"relationship": "a_contains_b", "distance": 3.0}
@@ -133,6 +142,8 @@ computation); call `brep_relationship` when the number needs the arrangement
 (separate vs containment) to be meaningful.
 
 ```python
+import usd_brep as sm
+
 a = sm.create_box((0, 0, 0), 1, 1, 1)
 b = sm.create_box((4, 0, 0), 1, 1, 1)
 sm.brep_distance(a, b)   # 3.0 (disjoint gap)
@@ -155,6 +166,8 @@ Find the closest point on a BRep surface to a given point.
 **Returns:** tuple of `(closest_point, distance)` where `closest_point` is a `Vec3`.
 
 ```python
+import usd_brep as sm
+
 box = sm.create_box((0, 0, 0), 10, 10, 10)
 closest, dist = sm.brep_closest_point(box, (5, 5, 15))
 # closest.z ≈ 10.0 (top face), dist ≈ 5.0
@@ -171,6 +184,8 @@ Find the closest point on a curve to a given point.
 **Returns:** tuple of `(closest_point, parameter, distance)` where `parameter` is the curve parameter at the closest point.
 
 ```python
+import usd_brep as sm
+
 line = sm.create_line_segment((0, 0, 0), (10, 0, 0))
 closest, param, dist = sm.curve_closest_point(line, (5, 3, 0))
 # closest = (5, 0, 0), dist = 3.0
@@ -184,11 +199,13 @@ Find the closest point on a surface to a given point.
 | `surface` | Surface | Surface to query |
 | `point` | tuple | Query point |
 
-**Returns:** tuple of `(closest_point, uvs, distance)`. `closest_point` is one globally closest 3D point. `uvs` is a nonempty `list[Vec2]` containing the discrete natural/NURBS parameter representations reported for that selected point, including equivalent representations on periodic seams. Every returned UV evaluates to `closest_point` within solver tolerance.
+**Returns:** tuple of `(closest_point, uvs, distance)`. `closest_point` is one globally closest 3D point. `uvs` is a nonempty `list[Vec2]` containing the discrete natural/[NURBS](../docs/OVERVIEW.md#nurbs-geometry) parameter representations reported for that selected point, including equivalent representations on periodic seams. Every returned UV evaluates to `closest_point` within solver tolerance.
 
 This function selects one spatial minimum. It does not guarantee discovery of every other spatial point at the same minimum distance or every preimage introduced by a folded or self-overlapping surface.
 
 ```python
+import usd_brep as sm
+
 pts = [(0,0,0), (5,0,0), (10,0,0), (15,0,0),
        (0,5,0), (5,5,0), (10,5,0), (15,5,0),
        (0,10,0),(5,10,0),(10,10,0),(15,10,0),
@@ -255,12 +272,14 @@ Find the closest point on a brep to a given point. Same computation as `brep_clo
 **Returns:** tuple of `(closest_point, distance)`.
 
 ```python
+import usd_brep as sm
+
 box = sm.create_box((0, 0, 0), 10, 10, 10)
 closest, dist = sm.get_closest_point(box, (5, 5, 15))
 ```
 
 ### get_edges_via_api
-Retrieve all edges from a BRep using the SmAPI helper. Functionally equivalent to the class method `brep.edges()`. The `_via_api` suffix disambiguates the SmAPI entry point from the class accessor and from `PolyBrep.get_edges` on tessellated meshes.
+Retrieve all edges from a BRep using the [SmAPI](../docs/OVERVIEW.md#what-it-is) helper. Functionally equivalent to the class method `brep.edges()`. The `_via_api` suffix disambiguates the SmAPI entry point from the class accessor and from `PolyBrep.get_edges` on tessellated meshes.
 
 | Parameter | Type | Description |
 |---|---|---|
@@ -269,6 +288,8 @@ Retrieve all edges from a BRep using the SmAPI helper. Functionally equivalent t
 **Returns:** list of Edge objects.
 
 ```python
+import usd_brep as sm
+
 box = sm.create_box((0, 0, 0), 10, 10, 10)
 edges = sm.get_edges_via_api(box)
 print(f"Box has {len(edges)} edges")  # 12
@@ -285,6 +306,8 @@ Retrieve all faces from a BRep using the SmAPI helper. Functionally equivalent t
 **Returns:** list of Face objects.
 
 ```python
+import usd_brep as sm
+
 box = sm.create_box((0, 0, 0), 10, 10, 10)
 faces = sm.get_faces_via_api(box)
 print(f"Box has {len(faces)} faces")  # 6
@@ -304,6 +327,8 @@ Find the edge in a brep closest to a given 3D point.
 There is no distance limit: a point far from every edge still returns the nearest edge. Check the distance if the point may be off the Brep.
 
 ```python
+import usd_brep as sm
+
 box = sm.create_box((0, 0, 0), 10, 10, 10)
 edge_idx, param = sm.find_edge(box, (5, 0, 0))
 ```
@@ -319,6 +344,8 @@ Find the face in a brep closest to a given 3D point.
 **Returns:** Face object closest to the point.
 
 ```python
+import usd_brep as sm
+
 box = sm.create_box((0, 0, 0), 10, 10, 10)
 face = sm.find_face(box, (5, 5, 10))
 ```
@@ -350,6 +377,8 @@ Evaluate the 3D position of a surface at a `(u, v)` parameter.
 **Returns:** `(x, y, z)` tuple — the 3D point on the surface.
 
 ```python
+import usd_brep as sm
+
 pts = [(0,0,0), (5,0,0), (10,0,0), (15,0,0),
        (0,5,0), (5,5,5), (10,5,5), (15,5,0),
        (0,10,0),(5,10,5),(10,10,5),(15,10,0),
@@ -381,6 +410,8 @@ Evaluate the surface point and its first partial derivatives at `(u, v)`.
 **Returns:** nested tuple `((px, py, pz), (dux, duy, duz), (dvx, dvy, dvz))` — the 3D point, the partial derivative with respect to U, and the partial derivative with respect to V.
 
 ```python
+import usd_brep as sm
+
 p, du, dv = sm.evaluate_surface_derivatives(srf, 0.5, 0.5)
 ```
 
@@ -395,9 +426,9 @@ These queries return read-only geometric or topological properties of a `Brep` /
 | Method | Flat alias | Purpose |
 |---|---|---|
 | `brep.bounding_box(tight=False)` | `brep_bounding_box(brep, tight)` | Axis-aligned bounding box as `((min_x,min_y,min_z), (max_x,max_y,max_z))`. `tight=True` samples each face's surface for a minimal box (expensive); default returns the loose vertex/edge/face union. |
-| `brep.volume(relative_accuracy=1e-3)` | `compute_volume(brep, relative_accuracy)` | Enclosed volume in cubic modeling units. Closed manifold solid required. Finite `relative_accuracy` is clamped to `[1e-8, 1e-1]`; non-finite values raise `RuntimeError`. |
-| `brep.area(relative_accuracy=1e-3)` | — | Total surface area in square modeling units: the sum of `face.area()` over every face, with the same `relative_accuracy` clamp. Works on sheet bodies and open shells, which `mass_properties()` rejects. Non-finite `relative_accuracy` raises `RuntimeError`. Wraps `SmApiBrepComputeArea`. |
-| `brep.mass_properties(relative_accuracy=1e-3, density=1.0, origin=None)` | — | Dict of mass properties for a closed manifold solid, computed directly from the exact BRep geometry by adaptive numerical integration to `relative_accuracy` (clamped to `[1e-4, 1e-1]`): `area`, `volume`, `mass` (`density * volume`), `centroid` (mass centre of gravity `(x, y, z)`, origin-independent), and **mass** `moments_of_inertia` `(Ixx, Iyy, Izz)` / `products_of_inertia` `(Iyz, Izx, Ixy)` taken about axes through `origin` (parallel to world axes). `origin=None` (default) returns **centroidal** inertia (recovers the centroid, then integrates about it — two passes); pass an explicit `(x,y,z)` for a single pass about that point. Products are the raw positive integrals `(∫yz dm, ∫zx dm, ∫xy dm)`; an inertia tensor's off-diagonals are their negatives. `density` must be `>= 1e-12`; a non-solid, an attributed Brep (`SM_AI_MASS_PROPERTIES`), or a non-finite `density` / `relative_accuracy` / `origin` raises `RuntimeError`. The C `SmApiBrepComputeMassProperties` takes the origin explicitly and runs a single `ComputePreciseProperties` pass; `SmApiBrepComputeVolume` shares that core. |
+| `brep.volume(relative_accuracy=1e-3)` | `compute_volume(brep, relative_accuracy)` | Enclosed volume in cubic modeling units. Closed manifold solid required. Finite `relative_accuracy` values below `1e-8` are not recommended because roundoff can prevent convergence. Non-finite values raise `RuntimeError`. |
+| `brep.area(relative_accuracy=1e-3)` | — | Total surface area in square modeling units: the sum of `face.area()` over every face, with the same `relative_accuracy` guidance. Works on sheet bodies and open shells, which `mass_properties()` rejects. Non-finite `relative_accuracy` raises `RuntimeError`. Wraps `SmApiBrepComputeArea`. |
+| `brep.mass_properties(relative_accuracy=1e-3, density=1.0, origin=None)` | — | Dict of mass properties for a closed manifold solid, computed directly from the exact BRep geometry by adaptive numerical integration to `relative_accuracy` values below `1e-8` are not recommended because roundoff can prevent convergence. Returns `area`, `volume`, `mass` (`density * volume`), `centroid` (mass centre of gravity `(x, y, z)`, origin-independent), and **mass** `moments_of_inertia` `(Ixx, Iyy, Izz)` / `products_of_inertia` `(Iyz, Izx, Ixy)` taken about axes through `origin` (parallel to world axes). `origin=None` (default) returns **centroidal** inertia (recovers the centroid, then integrates about it — two passes); pass an explicit `(x,y,z)` for a single pass (integrated about the bounding-box midpoint and shifted exactly to the origin). Products are the raw positive integrals `(∫yz dm, ∫zx dm, ∫xy dm)`; an inertia tensor's off-diagonals are their negatives. `density` must be `>= 1e-12`; a non-solid, an attributed Brep (`SM_AI_MASS_PROPERTIES`), or a non-finite `density` / `relative_accuracy` / `origin` raises `RuntimeError`. The C `SmApiBrepComputeMassProperties` takes the origin explicitly and runs a single `ComputePreciseProperties` pass about the bounding-box midpoint; `SmApiBrepComputeVolume` shares that core. |
 | `brep.is_manifold_solid()` | `is_manifold_solid(brep)` | `True` if every edge is shared by exactly two faces. |
 | `brep.copy()` | `brep_copy(brep)` | Deep-copy into a fresh handle, preserving geometry types: NURBS are not promoted to analytics. Mutating the result does not affect the source — use this before in-place mutators (`fillet_edges`, `cut`, `translate`, …) when the original must be preserved. `copy.copy(brep)` and `copy.deepcopy(brep)` give the same deep copy (so does `PolyBrep`). |
 | `brep.center()` | — | Centre of the loose bounding box as `(x, y, z)`. Convenience for a rough anchor; for the mass centre of gravity use `mass_properties()['centroid']`. |
@@ -415,7 +446,7 @@ failure reporting are retained; this is not a tessellation approximation.
 | Method | Flat alias | Purpose |
 |---|---|---|
 | `face.bounding_box(tight=False)` | `face_bounding_box(face, tight)` | Axis-aligned bounding box of the face. `tight=True` samples within the trim boundary (expensive). |
-| `face.area(relative_accuracy=1e-3)` | `face_area(face, relative_accuracy)` | Surface area within the trim boundary, in square modeling units. Always positive — a geometric, not signed, quantity. `relative_accuracy` clamped to `[1e-4, 1e-1]`. |
+| `face.area(relative_accuracy=1e-3)` | `face_area(face, relative_accuracy)` | Surface area within the trim boundary, in square modeling units. Always positive — a geometric, not signed, quantity. `relative_accuracy` values below `1e-8` are not recommended. |
 
 ### Edge properties
 
@@ -448,8 +479,8 @@ The kernel's radial-edge data structure links every face, edge, and vertex to it
 | `face.outward_normal_at_uv(u, v)` | `(nx,ny,nz)` | Unit face-oriented normal at `(u, v)`, flipped by the same Brep infinite-region orientation test used by SMLib display faceting. |
 | `face.interior_point()` | `(x,y,z)` | A 3D point evaluated on the owning surface at a UV strictly inside the trim boundary (interior to the outer loop and outside any holes). If no such point can be evaluated, the call raises `RuntimeError`. Seed point for ray tests / classification / picking. Wraps `SmApiFaceInternalPoint`. |
 | `face.classify_uv(u, v)` | `str` | Trim-aware classification of a UV parameter: `"inside"`, `"outside"` (outside the outer loop **or** inside a hole), `"boundary"` (on an edge), or `"vertex"`. `(u, v)` is a parameter on the parent `surface()`. Wraps `SmApiFaceClassifyUV`. |
-| `face.closest_point(point)` | `((x,y,z), dist)` | Closest point on the *trimmed* face to `point`. Unlike a plain surface closest point, always lies within (or on) the trim boundary — scopes an `SmShape` to this one face and runs `SmTopologySolver::ShapePointSolve`. Wraps `SmApiFaceClosestPoint`. |
-| `face.centroid(relative_accuracy=1e-3)` | `(x,y,z)` | Area centroid of the trimmed face. Shares the `SmFace::ComputePreciseProperties` integration `area()` already runs. `relative_accuracy` clamped to `[1e-4, 1e-1]`, same as `area()`. Wraps `SmApiFaceComputeCentroid`. |
+| `face.closest_point(point)` | `((x,y,z), (u,v), dist)` | Closest point on the *trimmed* face to `point`, and its `(u, v)` on `surface()`. Unlike a plain surface closest point, always lies within (or on) the trim boundary — scopes an `SmShape` to this one face and runs `SmTopologySolver::ShapePointSolve`. Wraps `SmApiFaceClosestPoint`. |
+| `face.centroid(relative_accuracy=1e-3)` | `(x,y,z)` | Area centroid of the trimmed face. Shares the `SmFace::ComputePreciseProperties` integration `area()` already runs. `relative_accuracy` values below `1e-8` are not recommended, same as `area()`. Wraps `SmApiFaceComputeCentroid`. |
 | `face.brep()` | `Brep` | Parent Brep. |
 
 ### Edge
@@ -479,6 +510,8 @@ The kernel's radial-edge data structure links every face, edge, and vertex to it
 For oriented loop/loopuse/edgeuse traversal and viewport topology picking, use `_smlib_dev` — see **[dev_topology](dev_topology.md)**.
 
 ```python
+import usd_brep as sm
+
 box = sm.create_box((0, 0, 0), 10, 10, 10)
 
 # Whole-Brep properties.
@@ -558,6 +591,8 @@ Standalone `Surface` and `Curve` handles (the kind returned by `sm.create_surfac
 | `repr(surface)` | `<Surface u=[u_min, u_max] v=[v_min, v_max]>`. |
 
 ```python
+import usd_brep as sm
+
 line = sm.create_line_segment((0, 0, 0), (10, 0, 0))
 t_min, t_max = line.parameter_range()
 mid = line.evaluate(0.5 * (t_min + t_max))   # (5.0, 0.0, 0.0)
@@ -596,6 +631,8 @@ For tessellated `PolyBrep` meshes the equivalent queries are bound under differe
 
 ### Check After Boolean
 ```python
+import usd_brep as sm
+
 result = sm.boolean_union(box, sph)
 if not sm.is_manifold_solid(result):
     print("Warning: boolean result is not a valid solid")
@@ -603,6 +640,8 @@ if not sm.is_manifold_solid(result):
 
 ### Measure Before/After Offset
 ```python
+import usd_brep as sm
+
 before = sm.compute_volume(brep)
 offset = sm.offset_brep(brep, 1.0)
 after = sm.compute_volume(offset)
@@ -611,6 +650,8 @@ print(f"Volume increased by {after - before:.2f}")
 
 ### Distance Check
 ```python
+import usd_brep as sm
+
 point = (15, 15, 15)
 closest, dist = sm.brep_closest_point(brep, point)
 if dist < tolerance:

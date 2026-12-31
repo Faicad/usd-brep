@@ -1257,9 +1257,18 @@ public:
                                                           ///<      : NULL    = Find closest point to any PolyLoopEdge                <br>
     SmPolyEdge *& rpLoopEdge,                             ///< [out]: PolyLoopEdge closest to NeighborLoopEdge                        <br>
     SmPolyEdge *& rpOtherLoopEdge,                        ///< [out]: NeighborLoop->PolyEdge with start-pt closest to PolyLoopEdge    <br>
-    SmTArray<SmPolyEdge*> * pOptNonDegenPolyEdges = NULL  ///< [in] : Optional array of nondegenerate PolyEdges from this face.       <br>
+    SmTArray<SmPolyEdge*> * pOptNonDegenPolyEdges = NULL, ///< [in] : Optional array of nondegenerate PolyEdges from this face.       <br>
+                                                          ///<      : NULL to ignore. Default is NULL.                                <br>
+    const SmTArray<SmExtent3d> * pOptNonDegenEdgeBoxes = NULL ///< [in] : Optional 3D extent of each pOptNonDegenPolyEdges edge.   <br>
                                                           ///<      : NULL to ignore. Default is NULL.                                <br>
   ) const; 
+
+  // last step of FindClosestPointToLoop: pick the PolyEdges at the closest vertex pair whose sectors contain the connection
+  SmStatus  FindLoopConnectionSectors
+  (
+    SmPolyEdge *& rpLoopEdge,                             ///< [i/o]: PolyEdge starting at the loop vertex                          <br>
+    SmPolyEdge *& rpOtherLoopEdge                         ///< [i/o]: PolyEdge starting at the other vertex                         <br>
+  ) const;
 
   // get PolyFace vertices in Tri[P0,P1,P2]
   SmStatus FindVerticesInTriangle
@@ -1326,7 +1335,10 @@ public:
     SmTArray<SmPoint3d>   & rIntersections,           ///< [out]: array of all intersection points                   <br>
     SmTArray<SmPolyEdge*> & rIntersectionEdges,       ///< [out]: associated edge for each intersection              <br>
     SmTree                * pOptEdgeTree = NULL,      ///< [in] : optional edge tree to cull intersection candidates <br>
-    SmTArray<SmPolyEdge*> * pOptEdgesToCheck = NULL   ///< [in] : optional array to specify intersection candidates. <br>
+    SmTArray<SmPolyEdge*> * pOptEdgesToCheck = NULL,  ///< [in] : optional array to specify intersection candidates. <br>
+                                                      ///<      : NULL to ignore. Default is NULL                    <br>
+    const SmTArray<SmExtent3d> * pOptEdgeBoxes = NULL ///< [in] : optional 3D extent of each pOptEdgesToCheck edge,   <br>
+                                                      ///<        used to skip far edges quickly.                    <br>
                                                       ///<      : NULL to ignore. Default is NULL                    <br>
   ) const;
 
@@ -2012,6 +2024,7 @@ protected:
                                                 //   SmPolyVertex::m_pOriginalVertex 
                                                 // pointers are valid and this value is TRUE.
                                                 // After tessellation the back pointers are stale and this value is FALSE.
+  SmTArray<SmFace*>     m_vOriginalFaces;       // Source Brep face pointer labels in Brep::GetFaces() order (opaque labels only when !m_bOKBackPtrs).
 
 public:
   // constructor:    SmPolyBrep *pPolyBrep = new (crContext) SmPolyBrep(args...) ;
@@ -2301,6 +2314,7 @@ public:
   SmPolyVertex * GetFirstPolyVertex() const;
   SmZoneTol3d    GetTolerance      () const { return m_sZoneTol3d; }
   SmBoolean      GetOKBackPtrs     () const { return m_bOKBackPtrs; }
+  const SmTArray<SmFace*>& GetOriginalFaces() const { return m_vOriginalFaces; }
   void           GetAuxDataList    (SmTArray<SmPolyVertAuxData*> & rAuxDataList)           const;
   void           GetPolyRegions    (SmTArray<SmPolyRegion*>      & rPolyRegions)           const;
   void           GetPolyShells     (SmTArray<SmPolyShell*>       & rPolyShells)            const;
@@ -2596,6 +2610,12 @@ public:
   void SetOwnsContext (SmBoolean bOwnsContext)  { m_bOwnsContext  = bOwnsContext; }
 
   void SetOKBackPtrs  (SmBoolean bOKBackPtrs)   { m_bOKBackPtrs   = bOKBackPtrs; }
+
+  void SetOriginalFaces(const SmTArray<SmFace*>& crFaces)
+  {
+    m_vOriginalFaces.ReSet();
+    m_vOriginalFaces.Append(crFaces);
+  }
 
   SmStatus Stitch
   (
